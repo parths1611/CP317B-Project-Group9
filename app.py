@@ -411,7 +411,28 @@ def register_routes(app):
               "success")
         return redirect(url_for("reports", days=report_days(), _anchor=f"veh-{vehicle_id}"))
 
-    # ------------------------------------------ VEH-01 manage vehicles (staff)
+    # ------------------------------------ REP-03 customer preferences (staff)
+    @app.route("/staff/reports/preferences")
+    @login_required("staff")
+    def preferences():
+        days = report_days()
+        start, end = store.report_period(days, date.today())
+        report = store.preference_report(store.get_db(), start, end)
+        return render_template("preferences.html", days=days, r=report,
+                               start=date.fromisoformat(start), end=date.today())
+
+    @app.route("/staff/reports/preferences.csv")
+    @login_required("staff")
+    def preferences_csv():
+        days = report_days()
+        start, end = store.report_period(days, date.today())
+        report = store.preference_report(store.get_db(), start, end)
+        filename = f"customer-preferences-last-{days}-days-{date.today().isoformat()}.csv"
+        return app.response_class(
+            store.preference_csv(report), mimetype="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'}) 
+  
+  # ------------------------------------------ VEH-01 manage vehicles (staff)
     @app.route("/staff/vehicles")
     @login_required("staff")
     def manage_vehicles():
