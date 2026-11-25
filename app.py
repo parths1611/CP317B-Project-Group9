@@ -291,7 +291,35 @@ def register_routes(app):
             return redirect(url_for("my_reservations"))
         flash(f"Reservation R-{reservation_id} has been cancelled.", "success")
         return redirect(url_for("my_reservations"))
-
+      
+    # --------------------------------------- UI-06 modify reservation (customer)
+    @app.route("/reservations/<int:reservation_id>/change", methods=["GET", "POST"])
+    @login_required("customer")
+    def change_reservation(reservation_id):
+        db = store.get_db()
+        r = store.get_reservation(db, reservation_id, g.user["id"])
+        if r is None:
+            abort(404)
+        if not r["can_change"]:
+            flash(store.change_block_reason(r), "error")
+            return redirect(url_for("my_reservations"))
+        pickup_raw = request.form.get("pickup", r["pickup_date"])
+        return_raw = request.form.get("return", r["return_date"])
+        error = None
+        if request.method == "POST":
+            pickup, ret, error = validate_dates(pickup_raw, return_raw)
+            if not error:
+                try:
+                    total = store.change_reservation_dates(
+                        db, reservation_id, g.user["id"], pickup.isoformat(), ret.isoformat())
+                    flash(f"Reservation R-{reservation_id} has been changed. "
+                          f"New total: ${total} (was ${r['total_price']}).", "success")
+                    return redirect(url_for("confirmation", reservation_id=reservation_id))
+                except store.CannotChange as e:
+                    error = str(e)
+        return render_template("change.html", r=r, pickup=pickup_raw, ret=return_raw,
+                               error=error), 400 if error else 200
+  
     # ----------------------------------------- UI-04 rental history (customer)
     HISTORY_PER_PAGE = 10
 
