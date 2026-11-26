@@ -340,7 +340,36 @@ def register_routes(app):
             "history.html", rows=rows[start:start + HISTORY_PER_PAGE], matched=len(rows),
             total_records=total_records, status=status, page=page, pages=pages)
 
-    # ------------------------------------------------ REP-01 dashboard (staff)
+    # ------------------------------------------- UI-07 profile & account (customer)
+    def render_profile(form=None, errors=None, pw_errors=None):
+        return render_template(
+            "profile.html", form=form or {"name": g.user["name"], "email": g.user["email"]},
+            errors=errors or {}, pw_errors=pw_errors or {},
+            summary=store.account_summary(store.get_db(), g.user["id"], date.today().isoformat()),
+        ), 400 if errors or pw_errors else 200
+
+    @app.route("/profile", methods=["GET", "POST"])
+    @login_required("customer")
+    def profile():
+        if request.method == "GET":
+            return render_profile()
+        db = store.get_db()
+        data, errors = store.validate_profile(db, request.form, g.user["id"])
+        if errors:
+            return render_profile(form=data, errors=errors)
+        store.update_profile(db, g.user["id"], data["name"], data["email"])
+        flash("Your details have been updated.", "success")
+        return redirect(url_for("profile"))
+
+    @app.route("/profile/password", methods=["POST"])
+    @login_required("customer")
+    def change_password():
+        errors = store.change_password(store.get_db(), g.user["id"], request.form)
+        if errors:
+            return render_profile(pw_errors=errors)
+        flash("Your password has been changed. Use the new one next time you log in.", "success")
+        return redirect(url_for("profile"))
+  # ------------------------------------------------ REP-01 dashboard (staff)
     @app.route("/staff/dashboard")
     @login_required("staff")
     def dashboard():
@@ -355,7 +384,6 @@ def register_routes(app):
 
     # --------------------------------------------- later sprints (placeholders)
     PLANNED = {
-        "profile": ("Profile", "Account management", "Sprint 2", "customer"),
         "staff-reservations": ("Reservations", "Monitor Reservations", "Sprint 2", "staff"),
     }
 
