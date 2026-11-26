@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}My Profile · Car Rental System{% endblock %}
+
+{% macro field(name, label, type='text', value='', errs={}, autocomplete='', hint='') -%}
+<div>
+  <label for="{{ name }}">{{ label }}</label>
+  <input id="{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ value }}" required
+         {% if autocomplete %}autocomplete="{{ autocomplete }}"{% endif %}
+         {% if errs[name] %}aria-invalid="true" aria-describedby="{{ name }}-error"{% elif hint %}aria-describedby="{{ name }}-hint"{% endif %}>
+  {% if errs[name] %}<p class="field-error" id="{{ name }}-error">{{ errs[name] }}</p>
+  {% elif hint %}<p class="small muted field-hint" id="{{ name }}-hint">{{ hint }}</p>{% endif %}
+</div>
+{%- endmacro %}
+
+{% block content %}
+<h1 class="h1">My Profile</h1>
+
+<div class="stats stats-3">
+  <a class="card stat stat-link" href="{{ url_for('rental_history') }}"><span class="section-label">Bookings</span>
+    <strong>{{ summary.bookings }}</strong><span class="muted small">{{ summary.completed }} completed · see history ›</span></a>
+  <a class="card stat stat-link" href="{{ url_for('my_reservations') }}"><span class="section-label">Upcoming</span>
+    <strong>{{ summary.upcoming }}</strong><span class="muted small">manage reservations ›</span></a>
+  <div class="card stat"><span class="section-label">Total spent</span>
+    <strong>${{ "{:,}".format(summary.spent) }}</strong><span class="muted small">cancelled bookings not included</span></div>
+</div>
+
+<div class="profile-grid">
+  <section class="card pad" aria-labelledby="details-title">
+    <h2 class="section-label" id="details-title">Account details</h2>
+    {% if errors %}<p class="field-error" role="alert">Please fix the {{ errors|length }} field{{ 's' if errors|length != 1 }} marked below.</p>{% endif %}
+    <form method="post" action="{{ url_for('profile') }}" class="profile-form" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ field('name', 'Full name', value=form.name, errs=errors, autocomplete='name') }}
+      {{ field('email', 'Email', type='email', value=form.email, errs=errors, autocomplete='email',
+               hint='You log in with this email.') }}
+      <div class="form-actions"><button class="btn btn-primary">Save Details</button></div>
+    </form>
+  </section>
+
+  <section class="card pad" aria-labelledby="password-title">
+    <h2 class="section-label" id="password-title">Change password</h2>
+    {% if pw_errors %}<p class="field-error" role="alert">Your password wasn't changed. Please fix the field{{ 's' if pw_errors|length != 1 }} marked below.</p>{% endif %}
+    <form method="post" action="{{ url_for('change_password') }}" class="profile-form" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ field('current_password', 'Current password', type='password', errs=pw_errors, autocomplete='current-password') }}
+      {{ field('new_password', 'New password', type='password', errs=pw_errors, autocomplete='new-password',
+               hint='At least 8 characters.') }}
+      {{ field('confirm_password', 'Confirm new password', type='password', errs=pw_errors, autocomplete='new-password') }}
+      <div class="form-actions"><button class="btn btn-primary">Change Password</button></div>
+    </form>
+  </section>
+</div>
+{% endblock %}

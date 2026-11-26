@@ -472,6 +472,238 @@ def test_cancel_deadline_rule(now, allowed):
     assert (store.cancel_block_reason(r, now) is None) is allowed
 
 
+# ----------------------------------------------------------------- UI-06 modify reservation
+def change_dates(client, rid, pickup, ret):
+    return client.post(f"/reservations/{rid}/change",
+                       data={"pickup": pickup, "return": ret, "csrf_token": csrf(client)})
+
+
+def booking(app, rid):
+    with app.app_context():
+        return store.get_db().execute("SELECT * FROM reservations WHERE id = ?", (rid,)).fetchone()
+
+
+def jane_crv(app):
+    """Jane's upcoming Honda CR-V: 4 days from D(5) to D(9) at $65/day."""
+    return res_id_for(app, 1, "V002", D(5))
+
+
+def test_change_dates(client, app):
+    rid = jane_crv(app)
+    login(client)
+    html = client.get(f"/reservations/{rid}/change").get_data(as_text=True)
+    assert f"Change dates for R-{rid}" in html and f'value="{D(5)}"' in html and "4 days × $65 = $260" in html
+    r = change_dates(client, rid, D(20), D(23))
+    assert r.status_code == 302 and r.headers["Location"].endswith(f"/reservations/{rid}")
+    b = booking(app, rid)
+    assert (b["pickup_date"], b["return_date"], b["total_price"], b["status"]) == (D(20), D(23), 195, "Confirmed")
+    html = client.get(f"/reservations/{rid}").get_data(as_text=True)
+    assert "New total: $195 (was $260)" in html and "3 days × $65" in html
+
+
+def test_change_can_overlap_own_old_dates(client, app):
+    rid = jane_crv(app)
+    login(client)
+    assert change_dates(client, rid, D(6), D(11)).status_code == 302  # extend by a day, shifted by one
+    assert booking(app, rid)["total_price"] == 65 * 5
+
+
+def test_change_frees_old_dates_and_shows_new_ones_to_staff(client, app):
+    rid = jane_crv(app)
+    login(client)
+    change_dates(client, rid, D(30), D(33))
+    with app.app_context():  # the old dates are free again for other customers
+        assert store.is_vehicle_available(store.get_db(), "V002", D(5), D(9))
+    staff_login(client)
+    assert "Jane Doe" in daily_report(client.get(f"/staff/dashboard?date={D(31)}").get_data(as_text=True))
+    assert "Honda CR-V" not in daily_report(client.get(f"/staff/dashboard?date={D(6)}").get_data(as_text=True))
+
+
+def test_change_blocked_by_another_booking(client, app):
+    rid = jane_crv(app)
+    login(client)
+    r = change_dates(client, rid, D(0), D(3))  # Sara has the CR-V until D(1)
+    assert r.status_code == 400 and "already booked for some of those days" in r.get_data(as_text=True)
+    assert booking(app, rid)["pickup_date"] == D(5)  # unchanged
+
+
+@pytest.mark.parametrize("pickup,ret,message", [
+    (D(5), D(9), "Those are the dates you already have"),
+    (D(12), D(10), "Return date must be after the pickup date."),
+    (D(-1), D(3), "Pickup date can&#39;t be in the past."),
+    (D(10), D(80), "at most 60 days"),
+    ("", D(10), "Please choose a pickup and return date."),
+])
+def test_change_validation(client, app, pickup, ret, message):
+    rid = jane_crv(app)
+    login(client)
+    r = change_dates(client, rid, pickup, ret)
+    html = r.get_data(as_text=True)
+    assert r.status_code == 400 and message in html and 'aria-invalid="true"' in html
+    assert booking(app, rid)["total_price"] == 260
+
+
+def test_change_keeps_booked_rate_after_price_change(client, app):
+    rid = jane_crv(app)
+    with app.app_context():
+        store.get_db().execute("UPDATE vehicles SET price_per_day = 100 WHERE id = 'V002'")
+        store.get_db().commit()
+    login(client)
+    assert "4 days × $65" in client.get(f"/reservations/{rid}").get_data(as_text=True)
+    change_dates(client, rid, D(5), D(7))
+    assert booking(app, rid)["total_price"] == 130  # 2 days at the original $65, not $100
+
+
+def test_change_blocked_when_car_in_maintenance(client, app):
+    rid = jane_crv(app)
+    with app.app_context():
+        store.get_db().execute("UPDATE vehicles SET status = 'Maintenance' WHERE id = 'V002'")
+        store.get_db().commit()
+    login(client)
+    r = change_dates(client, rid, D(20), D(22))
+    assert r.status_code == 400 and "in maintenance" in r.get_data(as_text=True)
+
+
+def test_change_not_allowed_within_24_hours_or_when_cancelled(client, app):
+    camry = res_id_for(app, 1, "V001", D(0))  # Jane picks this up today
+    login(client)
+    r = client.get(f"/reservations/{camry}/change")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/reservations")
+    assert "up to 24 hours before pickup" in client.get("/reservations").get_data(as_text=True)
+    assert change_dates(client, camry, D(10), D(12)).status_code == 302
+    assert booking(app, camry)["pickup_date"] == D(0)
+    rid = jane_crv(app)
+    cancel(client, rid)
+    assert client.get(f"/reservations/{rid}/change").status_code == 302
+    assert "is cancelled" in client.get("/reservations").get_data(as_text=True)
+
+
+def test_change_only_own_reservations(client, app):
+    saras = res_id_for(app, 3, "V005", D(2))
+    login(client)  # Jane
+    assert client.get(f"/reservations/{saras}/change").status_code == 404
+    assert change_dates(client, saras, D(20), D(22)).status_code == 404
+    assert client.get("/reservations/999999/change").status_code == 404
+    staff_login(client)
+    assert client.get(f"/reservations/{saras}/change").status_code == 403
+
+
+def test_change_button_only_on_changeable_bookings(client, app):
+    rid, camry = jane_crv(app), res_id_for(app, 1, "V001", D(0))
+    login(client)
+    html = client.get("/reservations").get_data(as_text=True)
+    assert f"/reservations/{rid}/change" in html and f"/reservations/{camry}/change" not in html
+    assert f"/reservations/{rid}/change" in client.get(f"/reservations/{rid}").get_data(as_text=True)
+
+
+def test_change_needs_csrf(client, app):
+    rid = jane_crv(app)
+    login(client)
+    r = client.post(f"/reservations/{rid}/change", data={"pickup": D(20), "return": D(22)})
+    assert r.status_code == 400 and booking(app, rid)["pickup_date"] == D(5)
+
+
+# ----------------------------------------------------------------- UI-07 profile & account
+def save_profile(client, name="Jane Doe", email="customer@example.com"):
+    return client.post("/profile", data={"name": name, "email": email, "csrf_token": csrf(client)})
+
+
+def new_password(client, current="password123", new="newpass456", confirm=None):
+    return client.post("/profile/password", data={
+        "current_password": current, "new_password": new,
+        "confirm_password": new if confirm is None else confirm, "csrf_token": csrf(client)})
+
+
+def test_profile_requires_customer(client):
+    assert client.get("/profile").status_code == 302  # logged out -> login page
+    login(client, "staff@example.com", "staff123", "staff")
+    assert client.get("/profile").status_code == 403
+    assert client.post("/profile/password", data={"csrf_token": csrf(client)}).status_code == 403
+
+
+def test_profile_shows_details_and_summary(client, app):
+    login(client)
+    html = client.get("/profile").get_data(as_text=True)
+    assert 'value="Jane Doe"' in html and 'value="customer@example.com"' in html
+    with app.app_context():
+        s = store.account_summary(store.get_db(), 1, D(0))
+    # Jane: RAV4 and BMW (completed), today's Camry, upcoming CR-V; the Elantra was cancelled.
+    assert s == {"bookings": 4, "upcoming": 1, "completed": 2,
+                 "spent": 120 * 3 + 70 * 3 + 45 * 3 + 65 * 4}
+    assert f"${s['spent']:,}" in html
+    assert 'aria-current="page" class="active">Profile' in html
+
+
+def test_update_name_and_email(client):
+    login(client)
+    r = save_profile(client, "Jane Smith", "  Jane.Smith@Example.com ")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/profile")
+    html = client.get("/profile").get_data(as_text=True)
+    assert "Your details have been updated." in html
+    assert 'value="jane.smith@example.com"' in html  # trimmed and lower-cased
+    assert "Jane Smith" in client.get("/home").get_data(as_text=True)  # top bar uses the new name
+    # The new email is what she logs in with now.
+    client.post("/logout", data={"csrf_token": csrf(client)})
+    assert login(client).status_code == 401
+    assert login(client, "jane.smith@example.com").status_code == 302
+
+
+@pytest.mark.parametrize("name,email,message", [
+    ("", "customer@example.com", "Enter your name."),
+    ("x" * 61, "customer@example.com", "under 60 characters"),
+    ("Jane", "", "Enter your email address."),
+    ("Jane", "not-an-email", "Enter a valid email address"),
+    ("Jane", "michael@example.com", "Another account already uses that email."),
+])
+def test_update_profile_validation(client, name, email, message):
+    login(client)
+    r = save_profile(client, name, email)
+    html = r.get_data(as_text=True)
+    assert r.status_code == 400 and message in html and 'aria-invalid="true"' in html
+    # Nothing was saved.
+    assert 'value="Jane Doe"' in client.get("/profile").get_data(as_text=True)
+
+
+def test_keeping_own_email_is_allowed(client):
+    login(client)
+    assert save_profile(client, "Jane D.", "customer@example.com").status_code == 302
+
+
+def test_change_password(client):
+    login(client)
+    r = new_password(client)
+    assert r.status_code == 302
+    assert "Your password has been changed." in client.get("/profile").get_data(as_text=True)
+    client.post("/logout", data={"csrf_token": csrf(client)})
+    assert login(client).status_code == 401  # old password no longer works
+    assert login(client, password="newpass456").status_code == 302
+
+
+@pytest.mark.parametrize("current,new,confirm,message", [
+    ("", "newpass456", None, "Enter your current password."),
+    ("wrongpass", "newpass456", None, "That isn&#39;t your current password."),
+    ("password123", "short", None, "at least 8 characters"),
+    ("password123", "password123", None, "must be different"),
+    ("password123", "newpass456", "newpass457", "don&#39;t match"),
+])
+def test_change_password_validation(client, current, new, confirm, message):
+    login(client)
+    r = new_password(client, current, new, confirm)
+    html = r.get_data(as_text=True)
+    assert r.status_code == 400 and message in html and "wasn't changed" in html
+    assert "newpass" not in html.split("</form>")[-2]  # passwords are never echoed back
+    client.post("/logout", data={"csrf_token": csrf(client)})
+    assert login(client).status_code == 302  # old password still works
+
+
+def test_profile_forms_need_csrf(client):
+    login(client)
+    assert client.post("/profile", data={"name": "X", "email": "x@example.com"}).status_code == 400
+    assert client.post("/profile/password", data={"current_password": "password123",
+                                                  "new_password": "newpass456",
+                                                  "confirm_password": "newpass456"}).status_code == 400
+
+
 # ----------------------------------------------------------------- REP-02 vehicle utilization
 def staff_login(client):
     login(client, "staff@example.com", "staff123", "staff")
@@ -672,6 +904,113 @@ def test_old_database_gets_new_columns(tmp_path):
         v = db.execute("SELECT * FROM vehicles WHERE id = 'V001'").fetchone()
         assert v["last_service_km"] == 28000  # treated as just serviced
         assert "km_driven" in [c[1] for c in db.execute("PRAGMA table_info(reservations)")]
+
+
+# ----------------------------------------------------------------- REP-03 customer preferences
+def preferences(app, days):
+    with app.app_context():
+        start, end = store.report_period(days, date.today())
+        return store.preference_report(store.get_db(), start, end)
+
+
+def test_preferences_require_staff(client):
+    for url in ("/staff/reports/preferences", "/staff/reports/preferences.csv"):
+        assert client.get(url).status_code == 302  # logged out -> login page
+    login(client)  # customer
+    for url in ("/staff/reports/preferences", "/staff/reports/preferences.csv"):
+        assert client.get(url).status_code == 403
+
+
+def test_preference_report_counts_last_30_days(app):
+    r = preferences(app, 30)
+    s = r["summary"]
+    # Seed bookings picked up in the last 30 days: 9 confirmed + Jane's cancelled Elantra.
+    assert s["bookings"] == 9 and s["customers"] == 4
+    assert s["cancelled"] == 1 and s["cancel_rate"] == pytest.approx(0.1)
+    assert s["top_types"]["name"] == "SUV" and s["top_categories"]["name"] == "Standard"
+    assert [t["name"] for t in r["types"]] == ["SUV", "Sedan", "Truck", "Hatchback"]
+    assert r["types"][0]["bookings"] == 6 and r["types"][0]["share"] == pytest.approx(6 / 9)
+    # Cars nobody booked are still listed, at the bottom.
+    assert [v["bookings"] for v in r["vehicles"][-3:]] == [0, 0, 0]
+    assert len(r["vehicles"]) == 10
+    # The cancelled Elantra isn't counted as a preference.
+    assert next(v for v in r["vehicles"] if v["id"] == "V007")["bookings"] == 0
+
+
+def test_preference_report_customer_favourites(app):
+    customers = {c["name"]: c for c in preferences(app, 30)["customers"]}
+    sara = customers["Sara Lee"]  # Explorer, Sportage and CR-V: all SUVs
+    assert (sara["bookings"], sara["days"], sara["fav_type"]) == (3, 14, "SUV")
+    # Michael: one Truck (5 days) and one Sedan (3 days) -> the longer rental wins the tie.
+    assert customers["Michael Brown"]["fav_type"] == "Truck"
+    # Jane: RAV4 and Camry, 3 days each -> her most recent choice wins.
+    assert (customers["Jane Doe"]["fav_type"], customers["Jane Doe"]["fav_category"]) == ("Sedan", "Economy")
+
+
+def test_preference_report_rental_length_and_trend(app):
+    r = preferences(app, 30)
+    assert [x["name"] for x in r["lengths"]] == ["1–2 days", "3–4 days", "5–7 days", "8+ days"]
+    assert sum(x["bookings"] for x in r["lengths"]) == 9
+    assert r["trend_step"] == 1 and len(r["trend"]) == 30
+    assert sum(t["bookings"] for t in r["trend"]) == 9
+    r90 = preferences(app, 90)
+    assert r90["trend_step"] == 7 and sum(t["bookings"] for t in r90["trend"]) == r90["summary"]["bookings"]
+
+
+def test_preferences_page(client):
+    staff_login(client)
+    html = client.get("/staff/reports/preferences?days=30").get_data(as_text=True)
+    assert "Customer Preference Report" in html and "Most popular vehicles" in html
+    assert "Most booked: <strong>SUV</strong>" in html and "Export CSV" in html
+    assert 'aria-current="page">Customer preferences' in html  # tab
+    assert "/staff/reports/preferences.csv?days=30" in html
+    # Periods: 7 and 90 work, anything else falls back to 30.
+    for days in (7, 90):
+        assert f"({days} days)" in client.get(f"/staff/reports/preferences?days={days}").get_data(as_text=True)
+    assert "(30 days)" in client.get("/staff/reports/preferences?days=5").get_data(as_text=True)
+    # The utilization report links across to it.
+    assert "/staff/reports/preferences?days=7" in client.get("/staff/reports?days=7").get_data(as_text=True)
+
+
+def test_preferences_csv_export(client):
+    staff_login(client)
+    r = client.get("/staff/reports/preferences.csv?days=30")
+    assert r.status_code == 200 and r.mimetype == "text/csv"
+    assert f"customer-preferences-last-30-days-{D(0)}.csv" in r.headers["Content-Disposition"]
+    lines = r.get_data(as_text=True).splitlines()
+    assert lines[0].startswith("Section,Name,Type,Category,Bookings,Share (%)")
+    sections = [line.split(",")[0] for line in lines[1:]]
+    assert sections.count("Vehicle") == 10 and sections.count("Type") == 4
+    assert sections.count("Category") == 4 and sections.count("Rental length") == 4
+    assert sections.count("Customer") == 4
+    assert "Type,SUV,,,6,66.7," in r.get_data(as_text=True)
+
+
+def test_preferences_with_no_bookings(client, app):
+    with app.app_context():
+        store.get_db().execute("DELETE FROM reservations")
+        store.get_db().commit()
+    staff_login(client)
+    html = client.get("/staff/reports/preferences").get_data(as_text=True)
+    assert "No bookings picked up in this period" in html
+    assert client.get("/staff/reports/preferences.csv").status_code == 200
+
+
+def test_new_booking_and_cancellation_update_preferences(client, app):
+    before = preferences(app, 7)["summary"]
+    login(client)
+    r = client.post("/vehicles/V009/reserve", data={"pickup": D(0), "return": D(2), "csrf_token": csrf(client)})
+    assert r.status_code == 302
+    after = preferences(app, 7)
+    assert after["summary"]["bookings"] == before["bookings"] + 1
+    assert next(v for v in after["vehicles"] if v["id"] == "V009")["bookings"] == 1
+    # A booking that's later cancelled moves into the cancellation rate instead.
+    with app.app_context():
+        store.get_db().execute("UPDATE reservations SET status = 'Cancelled' WHERE vehicle_id = 'V009'"
+                               " AND pickup_date = ?", (D(0),))
+        store.get_db().commit()
+    final = preferences(app, 7)["summary"]
+    assert final["bookings"] == before["bookings"] and final["cancelled"] == before["cancelled"] + 1
 
 
 # ----------------------------------------------------------------- VEH-01 manage vehicles

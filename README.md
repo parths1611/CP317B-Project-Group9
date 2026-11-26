@@ -1,5 +1,5 @@
 # Car Rental System
-CP317B, Group 9 · Sprint 1 and Sprint 2
+CP317B, Group 9 · Sprints 1–3
 
 A working car rental website built with Python, Flask and SQLite. It's styled after the Milestone 2 wireframes.
 
@@ -80,6 +80,8 @@ All demo accounts are created automatically. On the login page, use the button t
 5. **No double bookings:** open the same car for overlapping dates. It shows "Booked for these dates" and can't be reserved. Booking from the day the last rental ends is allowed.
 6. **Rental History:** click **Rental History** in the top bar. Jane has two completed rentals, one cancelled rental (no charge shown) and today's Toyota Camry as Active. Use the status filter buttons to narrow the list. Upcoming bookings aren't listed here; they're under My Reservations.
 7. **My Reservations:** click **My Reservations**. Today's Camry shows as Active ("Rental in progress", no Cancel button). The Honda CR-V is Upcoming with a **Cancel** button and its free-cancellation deadline. Click **Cancel** → **Yes, cancel reservation**. It moves to Past reservations as Cancelled, shows under Cancelled in Rental History, and the CR-V appears in Search again for those dates.
+8. **Change dates:** on My Reservations, click **Change dates** on the Honda CR-V. Pick new dates; the new total updates as you go, at the $65/day rate the booking was made at. Click **Save new dates**: the booking page shows the new dates and total, and staff see it on the new days in the Daily Rental Report. Try moving it onto today, when Sara still has the CR-V, to see the "already booked" message. Today's Camry has no Change dates button, because pickup is less than 24 hours away.
+9. **Profile:** click **Profile**. The top shows your booking count, upcoming bookings and total spent. Change your name or email and click **Save Details** (the new name shows in the top bar, and you log in with the new email from then on). Under **Change password**, enter `password123` as the current password and a new one of at least 8 characters, twice. Try a wrong current password or two different new passwords to see the error messages.
 
 **As staff** (log out, then log in as `staff@example.com` with **Login as Employee (Staff)**):
 
@@ -87,10 +89,11 @@ All demo accounts are created automatically. On the login page, use the button t
 2. **Recent bookings:** the reservation you just made is at the top of this table, with the customer, car, rental days, and total. Click its pickup date to jump to that day's report. Cancelled bookings disappear from both the daily report and this table.
 3. **Vehicle Utilization Report:** click **Reports**. Switch between the last 7, 30 and 90 days. Vehicles are sorted most-used first, with a utilization bar for each, and the by-type table below shows which kinds of car are used most. The Ford Explorer shows **Service due** (over 10,000 km since its last service), and the Camry and F-150 show **Service soon**.
 4. **Log a return:** under **Returns to log**, enter the km driven for Chris Park's Ford Explorer (e.g. 380) and click **Save**. The Explorer's odometer goes up by 380, and customers see the new mileage on its details page. Then click **Mark serviced** on the Explorer; its "Since service" resets to 0 and the status changes to OK. Marking the Volkswagen Golf (In maintenance) as serviced also makes it Available again, so it shows up in customer search.
-5. **Manage Vehicles:** click **Vehicles**. Search for "toyota", or filter by type, category or availability. Click **+ Add Vehicle**, fill in e.g. Toyota Corolla / Sedan / Economy / $50 / 5 seats, and save. It gets the next ID (V011) and appears in customer search straight away. Leave a field empty to see the error messages.
-6. **Maintenance:** click **Set to Maintenance** on the Honda CR-V. You get a warning that it still has upcoming bookings, and customers no longer see it in search (their existing bookings are kept). Click **Set Available** to bring it back. **Edit** a car to change its price; existing bookings keep their original total.
+5. **Customer Preference Report:** on the Reports page, click the **Customer preferences** tab. It shows what customers book in the chosen period: the most booked type, category and car, bookings per day (or per week for 90 days), popularity by type and category, every car ranked by bookings (cars nobody booked are listed last), how long people rent for, and each customer's favourite type and category. Click **Export CSV** to download the same numbers for Excel.
+6. **Manage Vehicles:** click **Vehicles**. Search for "toyota", or filter by type, category or availability. Click **+ Add Vehicle**, fill in e.g. Toyota Corolla / Sedan / Economy / $50 / 5 seats, and save. It gets the next ID (V011) and appears in customer search straight away. Leave a field empty to see the error messages.
+7. **Maintenance:** click **Set to Maintenance** on the Honda CR-V. You get a warning that it still has upcoming bookings, and customers no longer see it in search (their existing bookings are kept). Click **Set Available** to bring it back. **Edit** a car to change its price; existing bookings keep their original total.
 
-**Access rules:** customers can't open staff pages and staff can't open customer pages (you get a 403 page). A customer can't view another customer's reservation. Profile and the staff Reservations page are still placeholders for later stories.
+**Access rules:** customers can't open staff pages and staff can't open customer pages (you get a 403 page). A customer can't view another customer's reservation. The staff Reservations page is still a placeholder for a later story.
 
 ## Run the tests
 
@@ -100,7 +103,7 @@ With the virtual environment active:
 python -m pytest -v
 ```
 
-There are 120 tests, and each one is tagged with the story it checks.
+There are 159 tests, and each one is tagged with the story it checks.
 
 ## Stories → code
 
@@ -114,9 +117,12 @@ There are 120 tests, and each one is tagged with the story it checks.
 | UI-05 Manage Reservations *(Sprint 2)* | My Reservations lists upcoming and active bookings plus recent past ones. Customers can view each booking and cancel it up to 24 hours before pickup (cars are collected at 10:00), with an "are you sure?" step. Cancelling frees the car in search and removes it from the staff dashboard | `db.py` → `my_reservations`, `cancel_reservation`, `cancel_block_reason`; `app.py` → `my_reservations`, `cancel_reservation`; `templates/reservations.html`, `cancel.html` |
 | REP-02 Vehicle Utilization Report *(Sprint 2)* | Staff see each vehicle's rentals, days rented and utilization % for the last 7, 30 or 90 days (plus a by-type summary), km driven, odometer, km since last service, and a maintenance status (OK, Service soon, Service due, In maintenance). Staff log the km driven when a car comes back, which updates its odometer, and can mark a car as serviced (a car in Maintenance then goes back to Available) | `db.py` → `utilization_report`, `returns_to_log`, `record_return`, `mark_serviced`; `app.py` → `reports`, `log_return`, `mark_serviced`; `templates/reports.html` |
 | VEH-01 Manage Vehicles *(Sprint 2)* | Staff see the whole fleet with search (name, type, ID) and type/category/availability filters, add vehicles (the next ID like V011 is assigned automatically), edit details and price, and switch a car between Available and Maintenance. Maintenance cars are hidden from customer search; staff get a warning if the car still has upcoming bookings. Price changes only affect new bookings | `db.py` → `list_vehicles`, `validate_vehicle`, `add_vehicle`, `update_vehicle`, `set_vehicle_status`; `app.py` → `manage_vehicles`, `add_vehicle`, `edit_vehicle`, `vehicle_status`; `templates/vehicles.html`, `vehicle_form.html` |
+| UI-06 Modify Reservation *(Sprint 3)* | Customers change the dates of an upcoming booking up to 24 hours before pickup (the same rule as cancelling). Same car, at the daily rate it was booked at; the total follows the new length and updates live as dates are picked. The double-booking check ignores the booking itself, so it can be shifted or extended into its own old dates. Blocked if the car is in maintenance or booked by someone else | `db.py` → `change_reservation_dates`, `change_block_reason`; `app.py` → `change_reservation`; `templates/change.html` |
+| UI-07 Profile & Account *(Sprint 3)* | Customers see their booking count, upcoming bookings and total spent, update their name and email (checked for format and duplicates), and change their password (current password required, at least 8 characters, typed twice) | `db.py` → `validate_profile`, `update_profile`, `change_password`, `account_summary`; `app.py` → `profile`, `change_password`; `templates/profile.html` |
+| REP-03 Customer Preference Report *(Sprint 3)* | Staff see the most booked types, categories and vehicles for the last 7, 30 or 90 days, bookings over time, rental lengths, each customer's favourite type and category, and the cancellation and repeat-customer rates. Export CSV downloads it for Excel | `db.py` → `preference_report`, `preference_csv`; `app.py` → `preferences`, `preferences_csv`; `templates/preferences.html`, `_report_head.html` |
 | REP-01 Daily Rental Report | Staff pick any date to see every rental that day plus fleet stats. A Recent bookings panel shows new reservations (with their rental days) as soon as they're made | `db.py` → `daily_rentals`, `fleet_stats`; `templates/dashboard.html` |
 
-The nav links for later stories (Profile, staff Reservations) go to "Planned" placeholder pages.
+The staff Reservations nav link still goes to a "Planned" placeholder page.
 
 ## Design notes worth mentioning in the report
 

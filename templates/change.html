@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Change {{ r.id|res_id }} · Car Rental System{% endblock %}
+{% block content %}
+<section class="card pad confirm">
+  <a class="back" href="{{ url_for('my_reservations') }}">‹ Back to My Reservations</a>
+  <h1 class="h1">Change dates for {{ r.id|res_id }}</h1>
+
+  <dl class="summary confirm-summary" aria-label="Current booking">
+    <div><dt>Vehicle</dt><dd>{{ r.vehicle }} <span class="muted small">({{ r.type }} · {{ r.category }})</span></dd></div>
+    <div><dt>Current dates</dt><dd>{{ r.pickup_date|pretty_date }} → {{ r.return_date|pretty_date }}</dd></div>
+    <div><dt>Current total</dt><dd>{{ r.days }} day{{ 's' if r.days != 1 }} × ${{ r.daily_rate }} = ${{ r.total_price }}</dd></div>
+  </dl>
+
+  {% if error %}<p class="field-error" role="alert" id="change-error">{{ error }}</p>{% endif %}
+
+  <form method="post" action="{{ url_for('change_reservation', reservation_id=r.id) }}" class="change-form" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="change-dates">
+      <div>
+        <label for="c-pickup">New pickup date</label>
+        <input id="c-pickup" type="date" name="pickup" value="{{ pickup }}" min="{{ today.isoformat() }}" required
+               {% if error %}aria-invalid="true" aria-describedby="change-error"{% endif %}>
+      </div>
+      <div>
+        <label for="c-return">New return date</label>
+        <input id="c-return" type="date" name="return" value="{{ ret }}" min="{{ today.isoformat() }}" required
+               {% if error %}aria-invalid="true" aria-describedby="change-error"{% endif %}>
+      </div>
+    </div>
+    <p class="small" id="new-total" aria-live="polite"></p>
+    <p class="small muted">Same car, at the ${{ r.daily_rate }}/day rate you booked at. Rentals can be up to 60 days.
+      We check the car is free for your new dates when you save.</p>
+    <div class="btn-row">
+      <button class="btn btn-primary">Save new dates</button>
+      <a class="btn btn-outline" href="{{ url_for('my_reservations') }}">Keep current dates</a>
+    </div>
+  </form>
+</section>
+<script>
+  // Show the new total as the customer picks dates. The server still checks everything.
+  (function () {
+    var pickup = document.getElementById('c-pickup'), ret = document.getElementById('c-return');
+    var out = document.getElementById('new-total'), rate = {{ r.daily_rate }}, old = {{ r.total_price }};
+    function update() {
+      var days = Math.round((Date.parse(ret.value) - Date.parse(pickup.value)) / 86400000);
+      if (!(days > 0)) { out.textContent = ''; return; }
+      var total = days * rate, diff = total - old;
+      out.innerHTML = '<strong>New total: $' + total + '</strong> (' + days + ' day' + (days === 1 ? '' : 's') + ')'
+        + (diff ? ', $' + Math.abs(diff) + (diff > 0 ? ' more' : ' less') + ' than now' : ', same as now');
+    }
+    pickup.addEventListener('input', update); ret.addEventListener('input', update); update();
+  })();
+</script>
+{% endblock %}

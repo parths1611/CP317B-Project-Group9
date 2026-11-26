@@ -3,11 +3,13 @@
 Holds the schema, demo seed data, and the reservation availability check
 used by UI-03 (Reserve a Car) and functional requirement #10.
 """
+import csv
+import io
 import sqlite3
 from datetime import date, datetime, time, timedelta
 
 from flask import current_app, g
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -312,7 +314,10 @@ def _with_status(row, now):
     return dict(row,
                 rental_status=rental_status(row, now.date().isoformat()),
                 can_cancel=cancel_block_reason(row, now) is None,
-                cancel_deadline=cancel_deadline(row["pickup_date"]))
+                can_change=change_block_reason(row, now) is None,
+                cancel_deadline=cancel_deadline(row["pickup_date"]),
+                # the rate this booking was made at (staff price changes don't affect it)
+                daily_rate=row["total_price"] // row["days"] if row["days"] else row["price_per_day"])
 
 
 def get_reservation(db, reservation_id, user_id, now=None):
@@ -344,6 +349,139 @@ def cancel_reservation(db, reservation_id, user_id, now=None):
     db.execute("UPDATE reservations SET status = 'Cancelled' WHERE id = ? AND user_id = ?",
                (reservation_id, user_id))
     db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Modify reservation (UI-06)
+# ---------------------------------------------------------------------------
+class CannotChange(Exception):
+    pass
+
+
+def change_block_reason(rental, now=None):
+    """Why this booking's dates can't be changed right now, or None if they can.
+    Same deadline as cancelling: up to 24 hours before pickup."""
+    now = now or datetime.now()
+    if rental["status"] == "Cancelled":
+        return "This reservation is cancelled, so its dates can't be changed."
+    if now >= cancel_deadline(rental["pickup_date"]):
+        return "Dates can only be changed up to 24 hours before pickup."
+    return None
+
+
+def change_reservation_dates(db, reservation_id, user_id, pickup, ret, now=None):
+    """UI-06: move the customer's own booking to new dates. It keeps the same car and the
+    daily rate it was booked at; the total follows the new number of days. Returns the new total.
+
+    The overlap check skips this booking itself, so the new dates may overlap the old ones.
+    Check and update run in one locked transaction, like create_reservation."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        r = get_reservation(db, reservation_id, user_id, now)
+        if r is None:
+            raise CannotChange("Reservation not found.")
+        reason = change_block_reason(r, now)
+        if reason:
+            raise CannotChange(reason)
+        if (pickup, ret) == (r["pickup_date"], r["return_date"]):
+            raise CannotChange("Those are the dates you already have. Pick different dates to change them.")
+        status = db.execute("SELECT status FROM vehicles WHERE id = ?", (r["vehicle_id"],)).fetchone()[0]
+        if status != "Available":
+            raise CannotChange(f"The {r['vehicle']} is in maintenance, so this booking can't be moved. "
+                               "You can cancel it and book another car.")
+        clash = db.execute(
+            OVERLAP_SQL.format(vid=":vid") + " AND r.id != :rid",
+            {"vid": r["vehicle_id"], "rid": reservation_id, "pickup_date": pickup, "return_date": ret},
+        ).fetchone()
+        if clash:
+            raise CannotChange(f"The {r['vehicle']} is already booked for some of those days. "
+                               "Try different dates.")
+        days = (date.fromisoformat(ret) - date.fromisoformat(pickup)).days
+        total = r["daily_rate"] * days
+        db.execute("UPDATE reservations SET pickup_date = ?, return_date = ?, total_price = ? "
+                   "WHERE id = ? AND user_id = ?", (pickup, ret, total, reservation_id, user_id))
+        db.commit()
+        return total
+    except Exception:
+        db.rollback()
+        raise
+
+
+# ---------------------------------------------------------------------------
+# Profile & account (UI-07)
+# ---------------------------------------------------------------------------
+MIN_PASSWORD_LENGTH = 8   # same rule as sign-up
+MAX_NAME_LENGTH = 60
+
+
+def valid_email(email):
+    """Same check as sign-up: something@something.something"""
+    return "@" in email and "." in email.split("@")[-1] and " " not in email
+
+
+def validate_profile(db, form, user_id):
+    """Check the name and email a customer typed. Returns (data, errors), where
+    errors maps a field name to its message (empty when everything is fine)."""
+    data = {"name": (form.get("name") or "").strip(),
+            "email": (form.get("email") or "").strip().lower()}
+    errors = {}
+    if not data["name"]:
+        errors["name"] = "Enter your name."
+    elif len(data["name"]) > MAX_NAME_LENGTH:
+        errors["name"] = f"Name must be under {MAX_NAME_LENGTH} characters."
+    if not data["email"]:
+        errors["email"] = "Enter your email address."
+    elif not valid_email(data["email"]):
+        errors["email"] = "Enter a valid email address, like name@example.com."
+    elif db.execute("SELECT 1 FROM users WHERE email = ? AND id != ?",
+                    (data["email"], user_id)).fetchone():
+        errors["email"] = "Another account already uses that email."
+    return data, errors
+
+
+def update_profile(db, user_id, name, email):
+    db.execute("UPDATE users SET name = ?, email = ? WHERE id = ?", (name, email, user_id))
+    db.commit()
+
+
+def change_password(db, user_id, form):
+    """Change the password if the current one is right and the new one is valid.
+    Returns a dict of field errors; empty means the password was changed."""
+    current = form.get("current_password") or ""
+    new = form.get("new_password") or ""
+    confirm = form.get("confirm_password") or ""
+    row = db.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+    errors = {}
+    if not current:
+        errors["current_password"] = "Enter your current password."
+    elif not check_password_hash(row["password_hash"], current):
+        errors["current_password"] = "That isn't your current password."
+    if len(new) < MIN_PASSWORD_LENGTH:
+        errors["new_password"] = f"New password must be at least {MIN_PASSWORD_LENGTH} characters."
+    elif new == current:
+        errors["new_password"] = "New password must be different from your current one."
+    elif confirm != new:
+        errors["confirm_password"] = "The two new passwords don't match."
+    if not errors:
+        db.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                   (generate_password_hash(new), user_id))
+        db.commit()
+    return errors
+
+
+def account_summary(db, user_id, today):
+    """Booking counts and total spent, shown on the profile page."""
+    row = db.execute(
+        """
+        SELECT COUNT(*) AS bookings,
+               COALESCE(SUM(pickup_date > :today), 0) AS upcoming,
+               COALESCE(SUM(return_date < :today), 0) AS completed,
+               COALESCE(SUM(total_price), 0) AS spent
+        FROM reservations WHERE user_id = :uid AND status = 'Confirmed'
+        """,
+        {"uid": user_id, "today": today},
+    ).fetchone()
+    return dict(row)
 
 
 # ---------------------------------------------------------------------------
@@ -634,6 +772,145 @@ def mark_serviced(db, vehicle_id):
                (vehicle_id,))
     db.commit()
     return row["status"]
+
+
+# ---------------------------------------------------------------------------
+# Customer preference report (REP-03, FR-9)
+# ---------------------------------------------------------------------------
+# A booking counts toward the period its pickup date falls in. Cancelled
+# bookings don't count as a preference, but the cancellation rate is shown.
+RENTAL_LENGTHS = [("1–2 days", 1, 2), ("3–4 days", 3, 4), ("5–7 days", 5, 7), ("8+ days", 8, None)]
+
+
+def _popularity(bookings, key, names, by_popularity=True):
+    """Bookings, share, rental days and revenue for each name in `names`, most booked first
+    (or in the order given, when by_popularity is False).
+    Names nobody booked stay in the list with 0, so staff can see what isn't popular."""
+    total = len(bookings)
+    rows = []
+    for name in names:
+        group = [b for b in bookings if key(b) == name]
+        days = sum(b["days"] for b in group)
+        rows.append({"name": name, "bookings": len(group),
+                     "share": len(group) / total if total else 0,
+                     "days": days, "avg_days": days / len(group) if group else 0,
+                     "revenue": sum(b["total_price"] for b in group)})
+    order = {n: i for i, n in enumerate(names)}
+    if by_popularity:
+        rows.sort(key=lambda r: (-r["bookings"], -r["days"], order[r["name"]]))
+    return rows
+
+
+def _favourite(group, field):
+    """The value a customer booked most often. Ties go to more rental days, then to
+    whichever they booked most recently."""
+    counts = {}
+    for b in group:
+        n, d, _ = counts.get(b[field], (0, 0, ""))
+        counts[b[field]] = (n + 1, d + b["days"], b["pickup_date"])
+    return max(counts, key=lambda k: counts[k])
+
+
+def _length_label(days):
+    for label, low, high in RENTAL_LENGTHS:
+        if days >= low and (high is None or days <= high):
+            return label
+
+
+def preference_report(db, start, end):
+    """REP-03: what customers book between start and end (exclusive, by pickup date)."""
+    rows = db.execute(
+        """
+        SELECT r.id, r.user_id, u.name AS customer, r.vehicle_id, v.name AS vehicle,
+               v.type, v.category, r.pickup_date, r.total_price, r.status,
+               CAST(julianday(r.return_date) - julianday(r.pickup_date) AS INTEGER) AS days
+        FROM reservations r
+        JOIN users u ON u.id = r.user_id
+        JOIN vehicles v ON v.id = r.vehicle_id
+        WHERE r.pickup_date >= ? AND r.pickup_date < ?
+        ORDER BY r.pickup_date, r.id
+        """,
+        (start, end),
+    ).fetchall()
+    bookings = [dict(r) for r in rows if r["status"] == "Confirmed"]
+    cancelled = len(rows) - len(bookings)
+
+    fleet = db.execute("SELECT id, name, type, category FROM vehicles ORDER BY id").fetchall()
+    info = {v["id"]: v for v in fleet}
+    vehicles = _popularity(bookings, lambda b: b["vehicle_id"], [v["id"] for v in fleet])
+    for v in vehicles:
+        v.update(id=v["name"], name=info[v["name"]]["name"],
+                 type=info[v["name"]]["type"], category=info[v["name"]]["category"])
+
+    customers = []
+    for uid in {b["user_id"] for b in bookings}:
+        group = [b for b in bookings if b["user_id"] == uid]
+        customers.append({"name": group[0]["customer"], "bookings": len(group),
+                          "days": sum(b["days"] for b in group),
+                          "spent": sum(b["total_price"] for b in group),
+                          "fav_type": _favourite(group, "type"),
+                          "fav_category": _favourite(group, "category")})
+    customers.sort(key=lambda c: (-c["bookings"], -c["spent"], c["name"]))
+
+    # Bookings over time: one bar per day for short periods, per week for long ones.
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    step = 1 if (last - first).days <= 31 else 7
+    trend, day = [], first
+    while day < last:
+        nxt = min(day + timedelta(days=step), last)
+        trend.append({"start": day, "end": nxt - timedelta(days=1),
+                      "bookings": sum(day.isoformat() <= b["pickup_date"] < nxt.isoformat()
+                                      for b in bookings)})
+        day = nxt
+
+    n = len(bookings)
+    summary = {
+        "bookings": n,
+        "customers": len(customers),
+        "avg_days": sum(b["days"] for b in bookings) / n if n else 0,
+        "avg_value": sum(b["total_price"] for b in bookings) / n if n else 0,
+        "repeat_rate": (sum(c["bookings"] > 1 for c in customers) / len(customers)
+                        if customers else 0),
+        "cancelled": cancelled,
+        "cancel_rate": cancelled / len(rows) if rows else 0,
+    }
+    report = {
+        "summary": summary,
+        "vehicles": vehicles,
+        "types": _popularity(bookings, lambda b: b["type"], TYPES),
+        "categories": _popularity(bookings, lambda b: b["category"], CATEGORIES),
+        "lengths": _popularity(bookings, lambda b: _length_label(b["days"]),
+                               [label for label, _, _ in RENTAL_LENGTHS], by_popularity=False),
+        "customers": customers,
+        "trend": trend,
+        "trend_step": step,
+    }
+    for key in ("vehicles", "types", "categories"):
+        top = report[key][0] if report[key] and report[key][0]["bookings"] else None
+        summary["top_" + key] = top
+    return report
+
+
+def preference_csv(report):
+    """The report as CSV text for Excel: one row per vehicle, type, category,
+    rental length and customer, with a Section column saying which is which."""
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Section", "Name", "Type", "Category", "Bookings", "Share (%)",
+                "Rental days", "Revenue ($)", "Favourite type", "Favourite category"])
+    for v in report["vehicles"]:
+        w.writerow(["Vehicle", f'{v["id"]} {v["name"]}', v["type"], v["category"], v["bookings"],
+                    round(v["share"] * 100, 1), v["days"], v["revenue"], "", ""])
+    for section, key in (("Type", "types"), ("Category", "categories"), ("Rental length", "lengths")):
+        for r in report[key]:
+            w.writerow([section, r["name"], "", "", r["bookings"], round(r["share"] * 100, 1),
+                        r["days"], r["revenue"], "", ""])
+    total = report["summary"]["bookings"]
+    for c in report["customers"]:
+        w.writerow(["Customer", c["name"], "", "", c["bookings"],
+                    round(c["bookings"] / total * 100, 1) if total else 0,
+                    c["days"], c["spent"], c["fav_type"], c["fav_category"]])
+    return out.getvalue()
 
 
 def fleet_stats(db, day):

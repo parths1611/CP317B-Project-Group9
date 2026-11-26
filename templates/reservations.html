@@ -21,6 +21,9 @@
   </div>
   <div class="res-actions">
     <a class="btn btn-outline btn-sm" href="{{ url_for('confirmation', reservation_id=r.id) }}" aria-label="View details for {{ r.id|res_id }}">View Details</a>
+    {% if not past and r.can_change %}
+      <a class="btn btn-outline btn-sm" href="{{ url_for('change_reservation', reservation_id=r.id) }}" aria-label="Change dates for {{ r.id|res_id }}">Change dates</a>
+    {% endif %}
     {% if not past and r.can_cancel %}
       <a class="btn btn-danger btn-sm" href="{{ url_for('cancel_reservation', reservation_id=r.id) }}" aria-label="Cancel {{ r.id|res_id }}">Cancel</a>
     {% endif %}
@@ -51,5 +54,5 @@
 </section>
 {% endif %}
 
-<p class="muted small">Cars are collected at 10:00 AM on the pickup day. Reservations can be cancelled free of charge up to 24 hours before pickup.</p>
+<p class="muted small">Cars are collected at 10:00 AM on the pickup day. Reservations can be changed or cancelled free of charge up to 24 hours before pickup.</p>
 {% endblock %}

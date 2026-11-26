@@ -1,0 +1,15 @@
+{# Shared header for the staff Reports pages (REP-02 utilization, REP-03 preferences). #}
+<div class="row-between page-head">
+  <h1 class="h1">{{ title }}</h1>
+  <nav class="chips" aria-label="Report period">
+    <span class="muted small">Period:</span>
+    {% for n in [7, 30, 90] %}
+      <a href="{{ url_for(request.endpoint, days=n) }}" class="chip {{ 'on' if n == days }}" {% if n == days %}aria-current="true"{% endif %}>Last {{ n }} days</a>
+    {% endfor %}
+  </nav>
+</div>
+<nav class="report-tabs" aria-label="Reports">
+  <a href="{{ url_for('reports', days=days) }}" {% if request.endpoint == 'reports' %}aria-current="page"{% endif %}>Vehicle utilization</a>
+  <a href="{{ url_for('preferences', days=days) }}" {% if request.endpoint == 'preferences' %}aria-current="page"{% endif %}>Customer preferences</a>
+</nav>
+<p class="muted small">{{ start|pretty_date }} – {{ end|pretty_date }} ({{ days }} days)</p>

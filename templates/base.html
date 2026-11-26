@@ -24,12 +24,12 @@
       {{ navlink('dashboard', 'Dashboard', ep == 'dashboard') }}
       {{ navlink('manage_vehicles', 'Vehicles', ep in ('manage_vehicles', 'add_vehicle', 'edit_vehicle')) }}
       {{ navlink('planned', 'Reservations', page == 'staff-reservations', page='staff-reservations') }}
-      {{ navlink('reports', 'Reports', ep == 'reports') }}
+      {{ navlink('reports', 'Reports', ep in ('reports', 'preferences')) }}
     {% else %}
       {{ navlink('home', 'Search Cars', ep in ('home', 'vehicle_details')) }}
-      {{ navlink('my_reservations', 'My Reservations', ep in ('my_reservations', 'cancel_reservation', 'confirmation')) }}
+      {{ navlink('my_reservations', 'My Reservations', ep in ('my_reservations', 'cancel_reservation', 'change_reservation', 'confirmation')) }}
       {{ navlink('rental_history', 'Rental History', ep == 'rental_history') }}
-      {{ navlink('planned', 'Profile', page == 'profile', page='profile') }}
+      {{ navlink('profile', 'Profile', ep in ('profile', 'change_password')) }}
     {% endif %}
   </nav>
   <div class="who">

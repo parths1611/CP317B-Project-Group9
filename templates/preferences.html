@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}Customer Preferences · CRS Staff Portal{% endblock %}
+
+{% macro pct(value) -%}{{ (value * 100)|round|int }}%{%- endmacro %}
+
+{% macro share_bar(value, label) -%}
+<div class="util">
+  <div class="bar" role="img" aria-label="{{ label }}: {{ pct(value) }} of bookings">
+    <span style="width: {{ [value * 100, 100]|min|round(1) }}%"></span>
+  </div>
+  <span class="util-pct">{{ pct(value) }}</span>
+</div>
+{%- endmacro %}
+
+{% macro popularity_table(rows, heading, label) -%}
+<div class="table-wrap">
+<table class="report-table">
+  <thead><tr><th scope="col">{{ heading }}</th><th scope="col" class="num">Bookings</th><th scope="col">Share</th>
+    <th scope="col" class="num">Avg days</th><th scope="col" class="num">Revenue</th></tr></thead>
+  <tbody>
+  {% for t in rows %}
+    <tr>
+      <td><strong>{{ t.name }}</strong></td>
+      <td class="num">{{ t.bookings }}</td>
+      <td>{{ share_bar(t.share, t.name ~ ' ' ~ label) }}</td>
+      <td class="num">{{ '%.1f'|format(t.avg_days) if t.bookings else '—' }}</td>
+      <td class="num">${{ "{:,}".format(t.revenue) }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{%- endmacro %}
+
+{% block content %}
+{% set title = 'Customer Preference Report' %}
+{% include "_report_head.html" %}
+{% set s = r.summary %}
+
+<div class="row-between export-row">
+  <p class="small">
+    {% if s.bookings %}
+      Most booked: <strong>{{ s.top_types.name }}</strong> ·
+      <strong>{{ s.top_categories.name }}</strong> ·
+      <strong>{{ s.top_vehicles.name }}</strong>
+    {% else %}
+      <span class="muted">No bookings picked up in this period.</span>
+    {% endif %}
+  </p>
+  <a class="btn btn-outline btn-sm" href="{{ url_for('preferences_csv', days=days) }}" download>Export CSV</a>
+</div>
+
+<div class="stats">
+  <div class="card stat"><span class="section-label">Bookings</span><strong>{{ s.bookings }}</strong>
+    <span class="muted small">from {{ s.customers }} customer{{ 's' if s.customers != 1 }}</span></div>
+  <div class="card stat"><span class="section-label">Avg rental</span><strong>{{ '%.1f'|format(s.avg_days) }} days</strong>
+    <span class="muted small">${{ "{:,.0f}".format(s.avg_value) }} per booking</span></div>
+  <div class="card stat"><span class="section-label">Repeat customers</span><strong>{{ pct(s.repeat_rate) }}</strong>
+    <span class="muted small">booked more than once</span></div>
+  <div class="card stat"><span class="section-label">Cancellations</span><strong>{{ pct(s.cancel_rate) }}</strong>
+    <span class="muted small">{{ s.cancelled }} cancelled</span></div>
+</div>
+
+{% set peak = r.trend|map(attribute='bookings')|max %}
+<section class="card pad" aria-labelledby="trend-title">
+  <h2 class="section-label" id="trend-title">Bookings per {{ 'day' if r.trend_step == 1 else 'week' }} · by pickup date</h2>
+  <div class="trend" role="img" aria-label="Bookings per {{ 'day' if r.trend_step == 1 else 'week' }}, peak {{ peak }}. The full numbers are in the table below the chart.">
+    {% for t in r.trend %}
+      {% set when = t.start|pretty_date if r.trend_step == 1 else 'Week of ' ~ t.start|pretty_date %}
+      <div class="trend-col" title="{{ when }}: {{ t.bookings }} booking{{ 's' if t.bookings != 1 }}">
+        {% if r.trend|length <= 15 and t.bookings %}<span class="trend-val">{{ t.bookings }}</span>{% endif %}
+        <span class="trend-bar {{ 'zero' if not t.bookings }}" style="height: {{ (t.bookings / peak * 100)|round(1) if peak else 0 }}%"></span>
+      </div>
+    {% endfor %}
+  </div>
+  <div class="trend-axis muted small" aria-hidden="true">
+    <span>{{ r.trend[0].start|pretty_date }}</span><span>{{ r.trend[-1].end|pretty_date }}</span>
+  </div>
+  <details class="small">
+    <summary>Show as table</summary>
+    <table>
+      <thead><tr><th scope="col">{{ 'Day' if r.trend_step == 1 else 'Week starting' }}</th><th scope="col" class="num">Bookings</th></tr></thead>
+      <tbody>{% for t in r.trend %}<tr><td>{{ t.start|pretty_date }}</td><td class="num">{{ t.bookings }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </details>
+</section>
+
+<div class="pref-grid">
+  <section class="card pad" aria-labelledby="types-title">
+    <h2 class="section-label" id="types-title">By vehicle type</h2>
+    {{ popularity_table(r.types, 'Type', 'share') }}
+  </section>
+  <section class="card pad" aria-labelledby="cats-title">
+    <h2 class="section-label" id="cats-title">By category</h2>
+    {{ popularity_table(r.categories, 'Category', 'share') }}
+  </section>
+</div>
+
+<section class="card pad" aria-labelledby="vehicles-title">
+  <h2 class="section-label" id="vehicles-title">Most popular vehicles</h2>
+  <div class="table-wrap">
+  <table class="report-table">
+    <thead><tr><th scope="col" class="num">#</th><th scope="col">Vehicle</th><th scope="col" class="num">Bookings</th>
+      <th scope="col">Share</th><th scope="col" class="num">Rental days</th><th scope="col" class="num">Revenue</th></tr></thead>
+    <tbody>
+    {% for v in r.vehicles %}
+      <tr>
+        <td class="num mono muted">{{ loop.index if v.bookings else '—' }}</td>
+        <td><strong>{{ v.name }}</strong><br><span class="muted small">{{ v.id }} · {{ v.type }} · {{ v.category }}</span></td>
+        <td class="num">{{ v.bookings }}</td>
+        <td>{{ share_bar(v.share, v.name ~ ' share') }}</td>
+        <td class="num">{{ v.days }}</td>
+        <td class="num">${{ "{:,}".format(v.revenue) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="small muted table-foot">Vehicles with no bookings are listed last, so you can see which cars customers pass over.</p>
+</section>
+
+<div class="pref-grid">
+  <section class="card pad" aria-labelledby="length-title">
+    <h2 class="section-label" id="length-title">Rental length</h2>
+    {{ popularity_table(r.lengths, 'Length', 'share') }}
+  </section>
+  <section class="card pad" aria-labelledby="customers-title">
+    <h2 class="section-label" id="customers-title">Customer favourites</h2>
+    {% if r.customers %}
+    <div class="table-wrap">
+    <table class="report-table">
+      <thead><tr><th scope="col">Customer</th><th scope="col" class="num">Bookings</th><th scope="col">Favourite</th><th scope="col" class="num">Spent</th></tr></thead>
+      <tbody>
+      {% for c in r.customers %}
+        <tr>
+          <td><strong>{{ c.name }}</strong></td>
+          <td class="num">{{ c.bookings }}</td>
+          <td>{{ c.fav_type }} · {{ c.fav_category }}</td>
+          <td class="num">${{ "{:,}".format(c.spent) }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+      <p class="muted">No bookings in this period.</p>
+    {% endif %}
+  </section>
+</div>
+
+<p class="muted small">A booking counts in the period its pickup date falls in. Cancelled bookings aren't counted as a preference; they only appear in the cancellation rate. Share = that row's bookings ÷ all bookings in the period.</p>
+{% endblock %}

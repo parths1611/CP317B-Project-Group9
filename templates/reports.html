@@ -18,16 +18,8 @@
 {%- endmacro %}
 
 {% block content %}
-<div class="row-between page-head">
-  <h1 class="h1">Vehicle Utilization Report</h1>
-  <nav class="chips" aria-label="Report period">
-    <span class="muted small">Period:</span>
-    {% for n in [7, 30, 90] %}
-      <a href="{{ url_for('reports', days=n) }}" class="chip {{ 'on' if n == days }}" {% if n == days %}aria-current="true"{% endif %}>Last {{ n }} days</a>
-    {% endfor %}
-  </nav>
-</div>
-<p class="muted small">{{ start|pretty_date }} – {{ end|pretty_date }} ({{ days }} days)</p>
+{% set title = 'Vehicle Utilization Report' %}
+{% include "_report_head.html" %}
 
 <div class="stats">
   <div class="card stat"><span class="section-label">Fleet utilization</span><strong>{{ (summary.utilization * 100)|round|int }}%</strong><span class="muted small">of car-days rented</span></div>

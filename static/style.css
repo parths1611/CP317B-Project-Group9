@@ -43,6 +43,8 @@ h1, h2, h3, p { margin: 0; }
 
 /* layout */
 .container { max-width: 1020px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 18px; }
+/* Let grid children shrink so wide tables scroll inside their card instead of widening the page. */
+.container > *, .pref-grid > *, .dash-grid > * { min-width: 0; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
 .container > .card:not(.car-card) { padding: 18px 20px; }
 .pad { padding: 18px 20px; }
@@ -193,11 +195,44 @@ tr[id] { scroll-margin-top: 90px; }
 .bar { height: 6px; background: var(--soft); border-radius: 3px; margin-top: 5px; overflow: hidden; }
 .bar span { display: block; height: 100%; background: var(--ink-2); }
 
+.report-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 4px 0 10px; }
+.report-tabs a { padding: 8px 14px; text-decoration: none; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; font-size: .9rem; }
+.report-tabs a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--ink-2); font-weight: 600; }
+.report-tabs a:hover { color: var(--ink); }
+.export-row { flex-wrap: wrap; margin: 4px 0 14px; }
+.pref-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+.trend { display: flex; align-items: flex-end; gap: 3px; height: 150px; padding-top: 18px; border-bottom: 1px solid var(--line); }
+.trend-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; min-width: 0; }
+.trend-bar { display: block; width: 100%; max-width: 36px; background: var(--ink-2); border-radius: 3px 3px 0 0; min-height: 0; }
+.trend-bar.zero { height: 2px !important; background: var(--line); }
+.trend-val { font-family: var(--mono); font-size: .72rem; color: var(--muted); margin-bottom: 3px; }
+.trend-col:hover .trend-bar:not(.zero) { background: var(--ink); }
+.trend-axis { display: flex; justify-content: space-between; margin: 6px 0 10px; }
+details summary { cursor: pointer; color: var(--muted); }
+details table { margin-top: 8px; max-width: 360px; }
+
+/* modify reservation (UI-06) */
+.change-form { width: 100%; }
+.change-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.change-form [aria-invalid="true"] { border-color: var(--danger); }
+.change-form .btn-row { margin-top: 12px; }
+#new-total { margin-top: 10px; min-height: 1.2em; }
+
+/* profile (UI-07) */
+.stats-3 { grid-template-columns: repeat(3, 1fr); }
+.stat-link { text-decoration: none; color: inherit; }
+.stat-link:hover { border-color: var(--ink-2); }
+.profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+.profile-grid > * { min-width: 0; }
+.profile-form [aria-invalid="true"] { border-color: var(--danger); }
+.profile-form .form-actions { margin-top: 18px; }
+.field-hint { margin-top: 4px; }
+
 /* responsive */
 @media (max-width: 860px) {
   .car-grid { grid-template-columns: repeat(2, 1fr); }
   .search-grid { grid-template-columns: 1fr 1fr; gap: 12px 14px; }
-  .details-grid, .dash-grid { grid-template-columns: 1fr; }
+  .details-grid, .dash-grid, .pref-grid, .profile-grid { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, 1fr); }
   .filter-bar { grid-template-columns: 1fr 1fr; }
   .filter-q { grid-column: 1 / -1; }
@@ -209,6 +244,7 @@ tr[id] { scroll-margin-top: 90px; }
   .specs { grid-template-columns: 1fr 1fr; }
   .res-item { grid-template-columns: 1fr; }
   .vehicle-form, .filter-bar { grid-template-columns: 1fr; }
+  .stats-3, .change-dates { grid-template-columns: 1fr; }
   .res-price { justify-items: start; grid-auto-flow: column; justify-content: start; gap: 10px; }
   .res-actions { justify-content: flex-start; }
   .topbar { padding: 10px 16px 0; gap: 0 8px; }
