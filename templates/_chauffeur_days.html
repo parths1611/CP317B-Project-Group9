@@ -1,0 +1,17 @@
+{# UI-08: one checkbox per rental day. Needs `drivers` (from store.driver_options) and CHAUFFEUR_RATE. #}
+<fieldset class="chauffeur-days">
+  <legend>Chauffeur <span class="muted small">· ${{ CHAUFFEUR_RATE }}/day, optional</span></legend>
+  <p class="small muted">A professional driver for the day, with the car. Tick the days you want one.</p>
+  <ul>
+  {% for d in drivers %}
+    {% set full = d.free == 0 and not d.chosen %}
+    <li>
+      <input type="checkbox" id="drv-{{ d.day }}" name="driver_day" value="{{ d.day }}"
+             {% if d.chosen %}checked{% endif %} {% if full %}disabled{% endif %}>
+      <label for="drv-{{ d.day }}">{{ d.label }}
+        <span class="small {{ 'text-danger' if full else 'muted' }}">· {% if full %}no drivers left{% else %}{{ d.free }} of {{ CHAUFFEUR_DRIVERS }} free{% endif %}</span>
+      </label>
+    </li>
+  {% endfor %}
+  </ul>
+</fieldset>

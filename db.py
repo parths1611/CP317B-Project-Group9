@@ -45,7 +45,15 @@ CREATE TABLE IF NOT EXISTS reservations (
     status      TEXT NOT NULL DEFAULT 'Confirmed'
                 CHECK (status IN ('Confirmed', 'Cancelled')),
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
-    km_driven   INTEGER                         -- logged by staff when the car is returned (REP-02)
+    km_driven   INTEGER,                        -- logged by staff when the car is returned (REP-02)
+    chauffeur_total INTEGER NOT NULL DEFAULT 0  -- part of total_price that's for the chauffeur (UI-08)
+);
+
+-- UI-08: one row per day a booking has a chauffeur. Limited drivers per day.
+CREATE TABLE IF NOT EXISTS chauffeur_days (
+    reservation_id INTEGER NOT NULL REFERENCES reservations(id),
+    day            TEXT NOT NULL,               -- ISO yyyy-mm-dd, a day of the rental
+    PRIMARY KEY (reservation_id, day)
 );
 
 -- Reservation IDs display as R-1001, R-1002, ...
@@ -105,6 +113,7 @@ def close_db(_exc=None):
 MIGRATIONS = [
     ("vehicles", "last_service_km", "INTEGER NOT NULL DEFAULT 0"),
     ("reservations", "km_driven", "INTEGER"),
+    ("reservations", "chauffeur_total", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
@@ -169,6 +178,19 @@ def seed_db(db):
             " status, km_driven) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (uid, vid, p, r, price * days, status, km),
         )
+    # UI-08: chauffeur days on a few bookings, as (customer, car, pickup, chauffeur days).
+    for uid, vid, p, driver_days in [
+        (2, "V004", d(-1), [d(0), d(1)]),   # Michael's BMW: driver today and tomorrow
+        (3, "V005", d(2), [d(3)]),          # Sara's upcoming RAV4
+        (4, "V002", d(-10), [d(-8)]),       # Chris, a past rental (for the REP-03 report)
+    ]:
+        rid = db.execute("SELECT id FROM reservations WHERE user_id = ? AND vehicle_id = ? AND pickup_date = ?",
+                         (uid, vid, p)).fetchone()[0]
+        db.executemany("INSERT INTO chauffeur_days (reservation_id, day) VALUES (?, ?)",
+                       [(rid, day) for day in driver_days])
+        extra = CHAUFFEUR_RATE * len(driver_days)
+        db.execute("UPDATE reservations SET chauffeur_total = ?, total_price = total_price + ? WHERE id = ?",
+                   (extra, extra, rid))
 
 
 # ---------------------------------------------------------------------------
@@ -218,22 +240,29 @@ class VehicleUnavailable(Exception):
     pass
 
 
-def create_reservation(db, user_id, vehicle_id, pickup, ret):
+def create_reservation(db, user_id, vehicle_id, pickup, ret, driver_days=()):
     """UI-03: check availability and insert in one locked transaction, so two
-    customers booking the same car at the same moment can't both succeed."""
+    customers booking the same car at the same moment can't both succeed.
+    UI-08: `driver_days` are the rental days the customer wants a chauffeur on;
+    they're checked against the number of drivers in the same transaction."""
     days = (date.fromisoformat(ret) - date.fromisoformat(pickup)).days
+    driver_days = sorted(set(driver_days))
     db.execute("BEGIN IMMEDIATE")
     try:
         if not is_vehicle_available(db, vehicle_id, pickup, ret):
             raise VehicleUnavailable(vehicle_id)
+        check_driver_days(db, driver_days, pickup, ret, ignore_id=None)
         price = db.execute(
             "SELECT price_per_day FROM vehicles WHERE id = ?", (vehicle_id,)
         ).fetchone()[0]
+        chauffeur = CHAUFFEUR_RATE * len(driver_days)
         cur = db.execute(
-            "INSERT INTO reservations (user_id, vehicle_id, pickup_date, return_date, total_price)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (user_id, vehicle_id, pickup, ret, price * days),
+            "INSERT INTO reservations (user_id, vehicle_id, pickup_date, return_date, total_price,"
+            " chauffeur_total) VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, vehicle_id, pickup, ret, price * days + chauffeur, chauffeur),
         )
+        db.executemany("INSERT INTO chauffeur_days (reservation_id, day) VALUES (?, ?)",
+                       [(cur.lastrowid, day) for day in driver_days])
         db.commit()
         return cur.lastrowid
     except Exception:
@@ -317,20 +346,22 @@ def _with_status(row, now):
                 can_change=change_block_reason(row, now) is None,
                 cancel_deadline=cancel_deadline(row["pickup_date"]),
                 # the rate this booking was made at (staff price changes don't affect it)
-                daily_rate=row["total_price"] // row["days"] if row["days"] else row["price_per_day"])
+                daily_rate=car_total(row) // row["days"] if row["days"] else row["price_per_day"])
 
 
 def get_reservation(db, reservation_id, user_id, now=None):
     """One of the customer's own reservations, or None if it's missing or someone else's."""
     row = db.execute(RESERVATION_SQL + " WHERE r.id = ? AND r.user_id = ?",
                      (reservation_id, user_id)).fetchone()
-    return _with_status(row, now or datetime.now()) if row else None
+    if row is None:
+        return None
+    return dict(_with_status(row, now or datetime.now()), driver_days=chauffeur_days_for(db, row["id"]))
 
 
 def my_reservations(db, user_id, now=None):
     """UI-05: upcoming and active bookings (soonest first), plus the 3 most recent past ones."""
     now = now or datetime.now()
-    rows = [_with_status(r, now) for r in db.execute(
+    rows = [dict(_with_status(r, now), driver_days=chauffeur_days_for(db, r["id"])) for r in db.execute(
         RESERVATION_SQL + " WHERE r.user_id = ? ORDER BY r.pickup_date, r.id", (user_id,))]
     current = [r for r in rows if r["rental_status"] in ("Upcoming", "Active")]
     past = [r for r in reversed(rows) if r["rental_status"] in ("Completed", "Cancelled")][:3]
@@ -371,7 +402,8 @@ def change_block_reason(rental, now=None):
 
 def change_reservation_dates(db, reservation_id, user_id, pickup, ret, now=None):
     """UI-06: move the customer's own booking to new dates. It keeps the same car and the
-    daily rate it was booked at; the total follows the new number of days. Returns the new total.
+    daily rate it was booked at; the total follows the new number of days. Chauffeur days that
+    fall outside the new dates are removed (UI-08). Returns (new total, removed chauffeur days).
 
     The overlap check skips this booking itself, so the new dates may overlap the old ones.
     Check and update run in one locked transaction, like create_reservation."""
@@ -389,19 +421,302 @@ def change_reservation_dates(db, reservation_id, user_id, pickup, ret, now=None)
         if status != "Available":
             raise CannotChange(f"The {r['vehicle']} is in maintenance, so this booking can't be moved. "
                                "You can cancel it and book another car.")
-        clash = db.execute(
-            OVERLAP_SQL.format(vid=":vid") + " AND r.id != :rid",
-            {"vid": r["vehicle_id"], "rid": reservation_id, "pickup_date": pickup, "return_date": ret},
-        ).fetchone()
-        if clash:
+        if clashes(db, r["vehicle_id"], pickup, ret, reservation_id):
             raise CannotChange(f"The {r['vehicle']} is already booked for some of those days. "
                                "Try different dates.")
         days = (date.fromisoformat(ret) - date.fromisoformat(pickup)).days
-        total = r["daily_rate"] * days
-        db.execute("UPDATE reservations SET pickup_date = ?, return_date = ?, total_price = ? "
-                   "WHERE id = ? AND user_id = ?", (pickup, ret, total, reservation_id, user_id))
+        kept, dropped = split_driver_days(r["driver_days"], pickup, ret)
+        db.execute("UPDATE reservations SET pickup_date = ?, return_date = ? WHERE id = ? AND user_id = ?",
+                   (pickup, ret, reservation_id, user_id))
+        total = save_driver_days(db, reservation_id, kept, r["daily_rate"] * days)
         db.commit()
-        return total
+        return total, dropped
+    except Exception:
+        db.rollback()
+        raise
+
+
+def clashes(db, vehicle_id, pickup, ret, ignore_id):
+    """True if another confirmed booking (not `ignore_id`) has the car for any of those days."""
+    return db.execute(
+        OVERLAP_SQL.format(vid=":vid") + " AND r.id != :rid",
+        {"vid": vehicle_id, "rid": ignore_id, "pickup_date": pickup, "return_date": ret},
+    ).fetchone() is not None
+
+
+# ---------------------------------------------------------------------------
+# Staff reservation management (RES-01)
+# ---------------------------------------------------------------------------
+# Staff can see every booking and correct legitimate booking errors (Milestone 1,
+# Fairness): change dates, move the booking to another car, or cancel it. Staff
+# aren't bound by the customer's 24-hour rule, but they can't double-book a car.
+STAFF_RES_STATUSES = ["Upcoming", "Active", "Completed", "Cancelled"]
+MAX_RENTAL_DAYS = 60
+
+STAFF_RES_SQL = """
+    SELECT r.*, u.name AS customer, u.email, v.name AS vehicle, v.type, v.category,
+           v.status AS vehicle_status,
+           CAST(julianday(r.return_date) - julianday(r.pickup_date) AS INTEGER) AS days,
+           datetime(r.created_at, 'localtime') AS booked_at
+    FROM reservations r
+    JOIN users u ON u.id = r.user_id
+    JOIN vehicles v ON v.id = r.vehicle_id
+"""
+
+
+def _staff_row(row, today):
+    r = dict(row, rental_status=rental_status(row, today))
+    r["daily_rate"] = car_total(r) // r["days"] if r["days"] else 0
+    return r
+
+
+def staff_reservations(db, today, q="", status=""):
+    """RES-01: every booking, newest pickup first. `q` matches the R-number, customer
+    name or email, or the car's name or ID. Returns (rows, counts per status), where
+    the counts cover the search but not the status filter, so each filter chip shows
+    how many it would give."""
+    sql, params = STAFF_RES_SQL, {}
+    q = (q or "").strip()
+    if q:
+        number = q.upper().removeprefix("R-").removeprefix("R")
+        sql += """ WHERE (CAST(r.id AS TEXT) = :num OR u.name LIKE :like OR u.email LIKE :like
+                          OR v.name LIKE :like OR v.id LIKE :like)"""
+        params = {"num": number, "like": f"%{q}%"}
+    rows = [_staff_row(r, today) for r in db.execute(sql + " ORDER BY r.pickup_date DESC, r.id DESC", params)]
+    counts = {s: sum(r["rental_status"] == s for r in rows) for s in STAFF_RES_STATUSES}
+    if status in STAFF_RES_STATUSES:
+        rows = [r for r in rows if r["rental_status"] == status]
+    return rows, counts
+
+
+def staff_get_reservation(db, reservation_id, today):
+    row = db.execute(STAFF_RES_SQL + " WHERE r.id = ?", (reservation_id,)).fetchone()
+    if row is None:
+        return None
+    return dict(_staff_row(row, today), driver_days=chauffeur_days_for(db, row["id"]))
+
+
+def staff_fix_block_reason(r):
+    """Why staff can't change this booking any more, or None if they can."""
+    if r["rental_status"] == "Cancelled":
+        return "This booking is cancelled."
+    if r["rental_status"] == "Completed":
+        return "This rental is already completed."
+    return None
+
+
+def staff_change_dates(db, reservation_id, pickup, ret, today):
+    """Staff correct a booking's dates. Upcoming: any dates from today on. Active (car already
+    collected): only the return date can change, e.g. an early return or an extension, and
+    not to before today. Keeps the rate it was booked at. Chauffeur days outside the new dates
+    are removed. Returns (old total, new total, removed chauffeur days)."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        r = staff_get_reservation(db, reservation_id, today)
+        if r is None:
+            raise CannotChange("Reservation not found.")
+        reason = staff_fix_block_reason(r)
+        if reason:
+            raise CannotChange(reason)
+        if (pickup, ret) == (r["pickup_date"], r["return_date"]):
+            raise CannotChange("Those are the dates the booking already has.")
+        if r["rental_status"] == "Active":
+            if pickup != r["pickup_date"]:
+                raise CannotChange("The car has already been collected, so only the return date can change.")
+            if ret < today:
+                raise CannotChange("The return date can't be before today.")
+        elif pickup < today:
+            raise CannotChange("Pickup date can't be in the past.")
+        if ret <= pickup:
+            raise CannotChange("Return date must be after the pickup date.")
+        days = (date.fromisoformat(ret) - date.fromisoformat(pickup)).days
+        if days > MAX_RENTAL_DAYS:
+            raise CannotChange(f"Rentals can be at most {MAX_RENTAL_DAYS} days.")
+        if clashes(db, r["vehicle_id"], pickup, ret, reservation_id):
+            raise CannotChange(f"The {r['vehicle']} is already booked for some of those days. "
+                               "Pick other dates, or move the booking to another car.")
+        kept, dropped = split_driver_days(r["driver_days"], pickup, ret)
+        db.execute("UPDATE reservations SET pickup_date = ?, return_date = ? WHERE id = ?",
+                   (pickup, ret, reservation_id))
+        total = save_driver_days(db, reservation_id, kept, r["daily_rate"] * days)
+        db.commit()
+        return r["total_price"], total, dropped
+    except Exception:
+        db.rollback()
+        raise
+
+
+def swap_options(db, r):
+    """Other cars that are available and free for the whole booking, cheapest first."""
+    return [v for v in search_available(db, r["pickup_date"], r["return_date"])
+            if v["id"] != r["vehicle_id"]]
+
+
+def staff_swap_vehicle(db, reservation_id, vehicle_id, today):
+    """Move a booking to another car for the same dates, e.g. when its car goes into
+    maintenance. The customer keeps the price they booked at. Returns the new car's name."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        r = staff_get_reservation(db, reservation_id, today)
+        if r is None:
+            raise CannotChange("Reservation not found.")
+        reason = staff_fix_block_reason(r)
+        if reason:
+            raise CannotChange(reason)
+        new = get_vehicle(db, vehicle_id)
+        if new is None:
+            raise CannotChange("Choose a car to move the booking to.")
+        if new["id"] == r["vehicle_id"]:
+            raise CannotChange("The booking is already on that car.")
+        if not is_vehicle_available(db, new["id"], r["pickup_date"], r["return_date"]):
+            raise CannotChange(f"The {new['name']} isn't free for those dates.")
+        db.execute("UPDATE reservations SET vehicle_id = ? WHERE id = ?", (new["id"], reservation_id))
+        db.commit()
+        return new["name"]
+    except Exception:
+        db.rollback()
+        raise
+
+
+def staff_cancel(db, reservation_id, today):
+    """Staff cancel an upcoming booking at any time (no 24-hour rule), e.g. a duplicate."""
+    r = staff_get_reservation(db, reservation_id, today)
+    if r is None:
+        raise CannotChange("Reservation not found.")
+    if r["rental_status"] != "Upcoming":
+        raise CannotChange(staff_fix_block_reason(r)
+                           or "The car has already been collected. Change the return date instead.")
+    db.execute("UPDATE reservations SET status = 'Cancelled' WHERE id = ?", (reservation_id,))
+    db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Chauffeur service (UI-08)
+# ---------------------------------------------------------------------------
+# Customers can add a chauffeur to any day of a rental. The company has a fixed
+# number of drivers, so like cars (FR-10) a day can't be booked past that limit.
+CHAUFFEUR_RATE = 150      # $ per day
+CHAUFFEUR_DRIVERS = 3     # drivers available each day
+
+
+class DriverUnavailable(CannotChange):
+    pass
+
+
+def car_total(r):
+    """What the booking costs for the car alone (total_price includes any chauffeur)."""
+    return r["total_price"] - (r["chauffeur_total"] or 0)
+
+
+def short_day(day):
+    d = date.fromisoformat(day)
+    return f"{d:%a %b} {d.day}"
+
+
+def rental_days(pickup, ret):
+    """The days the customer has the car, which are the days they pay for: pickup up to
+    (not including) the return day."""
+    start = date.fromisoformat(pickup)
+    return [(start + timedelta(days=i)).isoformat()
+            for i in range((date.fromisoformat(ret) - start).days)]
+
+
+def chauffeur_days_for(db, reservation_id):
+    return [row[0] for row in db.execute(
+        "SELECT day FROM chauffeur_days WHERE reservation_id = ? ORDER BY day", (reservation_id,))]
+
+
+def drivers_booked(db, day, ignore_id=None):
+    """How many drivers confirmed bookings already have on `day` (not counting `ignore_id`)."""
+    return db.execute(
+        """SELECT COUNT(*) FROM chauffeur_days c JOIN reservations r ON r.id = c.reservation_id
+           WHERE r.status = 'Confirmed' AND c.day = ? AND r.id != ?""",
+        (day, ignore_id or -1),
+    ).fetchone()[0]
+
+
+def driver_options(db, pickup, ret, ignore_id=None, chosen=()):
+    """One entry per rental day: how many drivers are still free, and whether it's chosen."""
+    return [{"day": day, "label": short_day(day), "chosen": day in chosen,
+             "free": max(CHAUFFEUR_DRIVERS - drivers_booked(db, day, ignore_id), 0)}
+            for day in rental_days(pickup, ret)]
+
+
+def check_driver_days(db, days, pickup, ret, ignore_id):
+    """Raise DriverUnavailable unless every day is a rental day with a driver free."""
+    allowed = set(rental_days(pickup, ret))
+    for day in days:
+        if day not in allowed:
+            raise DriverUnavailable("A chauffeur can only be booked on the days you have the car.")
+    for day in days:
+        if drivers_booked(db, day, ignore_id) >= CHAUFFEUR_DRIVERS:
+            raise DriverUnavailable(f"No chauffeurs are free on {short_day(day)}. "
+                                    "Pick other days, or book without a chauffeur.")
+
+
+def split_driver_days(days, pickup, ret):
+    """(kept, dropped): chauffeur days still inside new rental dates, and those that aren't."""
+    inside = set(rental_days(pickup, ret))
+    return [d for d in days if d in inside], [d for d in days if d not in inside]
+
+
+def save_driver_days(db, reservation_id, days, car_cost):
+    """Replace the booking's chauffeur days and update its totals. Returns the new total.
+    The caller checks the days and commits."""
+    db.execute("DELETE FROM chauffeur_days WHERE reservation_id = ?", (reservation_id,))
+    db.executemany("INSERT INTO chauffeur_days (reservation_id, day) VALUES (?, ?)",
+                   [(reservation_id, day) for day in days])
+    chauffeur = CHAUFFEUR_RATE * len(days)
+    db.execute("UPDATE reservations SET chauffeur_total = ?, total_price = ? WHERE id = ?",
+               (chauffeur, car_cost + chauffeur, reservation_id))
+    return car_cost + chauffeur
+
+
+def set_chauffeur_days(db, reservation_id, user_id, days, now=None):
+    """UI-08: the customer adds or removes chauffeur days on their own booking, up to
+    24 hours before pickup (the same rule as changing dates). Returns (old total, new total)."""
+    days = sorted(set(days))
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        r = get_reservation(db, reservation_id, user_id, now)
+        if r is None:
+            raise CannotChange("Reservation not found.")
+        if r["status"] == "Cancelled":
+            raise CannotChange("This reservation is cancelled.")
+        if not r["can_change"]:
+            raise CannotChange("A chauffeur can only be added or removed up to 24 hours before pickup.")
+        if days == r["driver_days"]:
+            raise CannotChange("No changes to save.")
+        check_driver_days(db, days, r["pickup_date"], r["return_date"], reservation_id)
+        total = save_driver_days(db, reservation_id, days, car_total(r))
+        db.commit()
+        return r["total_price"], total
+    except Exception:
+        db.rollback()
+        raise
+
+
+def staff_set_chauffeur_days(db, reservation_id, days, today):
+    """Staff fix a booking's chauffeur days (no 24-hour rule). Days that have already
+    passed stay as they are. Returns (old total, new total)."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        r = staff_get_reservation(db, reservation_id, today)
+        if r is None:
+            raise CannotChange("Reservation not found.")
+        reason = staff_fix_block_reason(r)
+        if reason:
+            raise CannotChange(reason)
+        past = {d for d in r["driver_days"] if d < today}
+        if any(d < today and d not in past for d in days):
+            raise CannotChange("A chauffeur can't be added to a day that has already passed.")
+        days = sorted(past | {d for d in days if d >= today})
+        if days == r["driver_days"]:
+            raise CannotChange("No changes to save.")
+        check_driver_days(db, days, r["pickup_date"], r["return_date"], reservation_id)
+        total = save_driver_days(db, reservation_id, days, car_total(r))
+        db.commit()
+        return r["total_price"], total
     except Exception:
         db.rollback()
         raise
@@ -615,7 +930,9 @@ def daily_rentals(db, day):
     """Every confirmed rental where the car is out (or being picked up) on `day`."""
     return db.execute(
         """
-        SELECT r.*, u.name AS customer, v.name AS vehicle
+        SELECT r.*, u.name AS customer, v.name AS vehicle,
+               EXISTS (SELECT 1 FROM chauffeur_days c
+                       WHERE c.reservation_id = r.id AND c.day = :day) AS with_driver
         FROM reservations r
         JOIN users u ON u.id = r.user_id
         JOIN vehicles v ON v.id = r.vehicle_id
@@ -633,7 +950,8 @@ def recent_reservations(db, limit=8):
         """
         SELECT r.*, u.name AS customer, v.name AS vehicle,
                CAST(julianday(r.return_date) - julianday(r.pickup_date) AS INTEGER) AS days,
-               datetime(r.created_at, 'localtime') AS booked_at
+               datetime(r.created_at, 'localtime') AS booked_at,
+               (SELECT COUNT(*) FROM chauffeur_days c WHERE c.reservation_id = r.id) AS driver_days
         FROM reservations r
         JOIN users u ON u.id = r.user_id
         JOIN vehicles v ON v.id = r.vehicle_id
@@ -822,7 +1140,8 @@ def preference_report(db, start, end):
     rows = db.execute(
         """
         SELECT r.id, r.user_id, u.name AS customer, r.vehicle_id, v.name AS vehicle,
-               v.type, v.category, r.pickup_date, r.total_price, r.status,
+               v.type, v.category, r.pickup_date, r.total_price, r.status, r.chauffeur_total,
+               (SELECT COUNT(*) FROM chauffeur_days c WHERE c.reservation_id = r.id) AS driver_days,
                CAST(julianday(r.return_date) - julianday(r.pickup_date) AS INTEGER) AS days
         FROM reservations r
         JOIN users u ON u.id = r.user_id
@@ -873,6 +1192,11 @@ def preference_report(db, start, end):
                         if customers else 0),
         "cancelled": cancelled,
         "cancel_rate": cancelled / len(rows) if rows else 0,
+        # UI-08: how many bookings add a chauffeur
+        "with_driver": sum(b["driver_days"] > 0 for b in bookings),
+        "driver_rate": sum(b["driver_days"] > 0 for b in bookings) / n if n else 0,
+        "driver_days": sum(b["driver_days"] for b in bookings),
+        "chauffeur_revenue": sum(b["chauffeur_total"] for b in bookings),
     }
     report = {
         "summary": summary,
@@ -905,6 +1229,9 @@ def preference_csv(report):
         for r in report[key]:
             w.writerow([section, r["name"], "", "", r["bookings"], round(r["share"] * 100, 1),
                         r["days"], r["revenue"], "", ""])
+    s = report["summary"]
+    w.writerow(["Chauffeur", "Bookings with a chauffeur", "", "", s["with_driver"],
+                round(s["driver_rate"] * 100, 1), s["driver_days"], s["chauffeur_revenue"], "", ""])
     total = report["summary"]["bookings"]
     for c in report["customers"]:
         w.writerow(["Customer", c["name"], "", "", c["bookings"],
@@ -933,4 +1260,6 @@ def fleet_stats(db, day):
         "rented": rented,
         "available": total - maintenance - rented,
         "pickups": pickups,
+        "drivers": drivers_booked(db, day),          # UI-08
+        "driver_capacity": CHAUFFEUR_DRIVERS,
     }

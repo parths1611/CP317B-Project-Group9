@@ -171,7 +171,7 @@ input, select { width: 100%; padding: 9px 10px; border: 1px solid #d1d5db; borde
 .stat .section-label::after { display: none; }
 .stat strong { font-size: 1.8rem; }
 .dash-grid { display: grid; grid-template-columns: 1fr 260px; gap: 18px; align-items: start; }
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; position: relative; }  /* keeps .sr-only text inside the scroll box */
 table { width: 100%; border-collapse: collapse; font-size: .88rem; }
 th { font-family: var(--mono); font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); text-align: left; font-weight: 500; padding: 8px; border-bottom: 1px solid var(--line); }
 th.num { text-align: right; }
@@ -218,6 +218,28 @@ details table { margin-top: 8px; max-width: 360px; }
 .change-form .btn-row { margin-top: 12px; }
 #new-total { margin-top: 10px; min-height: 1.2em; }
 
+/* staff reservations (RES-01) */
+.res-search { display: flex; gap: 8px; margin-bottom: 12px; }
+.res-search input { flex: 1; }
+.res-filter { margin-bottom: 10px; }
+.text-danger { color: var(--danger); font-weight: 600; }
+.staff-res-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+.staff-res-grid > * { min-width: 0; }
+.staff-actions { display: grid; gap: 18px; }
+.staff-actions form .btn { margin-top: 10px; }
+
+/* chauffeur service (UI-08) */
+.chauffeur-days { border: 1px solid var(--line); border-radius: 4px; padding: 8px 12px 10px; margin: 12px 0; min-width: 0; }
+.chauffeur-days legend { font-weight: 600; font-size: .9rem; padding: 0 4px; }
+.chauffeur-days ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.chauffeur-days li { display: flex; align-items: center; gap: 8px; }
+.chauffeur-days input[type=checkbox] { width: auto; margin: 0; }
+.chauffeur-days label { margin: 0; font-weight: 500; }
+.chauffeur-days input:disabled + label { color: var(--muted); }
+.badge-driver { margin-top: 4px; }
+.stats-5 { grid-template-columns: repeat(5, 1fr); }
+.chauffeur-uptake { margin: 0; }
+
 /* profile (UI-07) */
 .stats-3 { grid-template-columns: repeat(3, 1fr); }
 .stat-link { text-decoration: none; color: inherit; }
@@ -232,7 +254,7 @@ details table { margin-top: 8px; max-width: 360px; }
 @media (max-width: 860px) {
   .car-grid { grid-template-columns: repeat(2, 1fr); }
   .search-grid { grid-template-columns: 1fr 1fr; gap: 12px 14px; }
-  .details-grid, .dash-grid, .pref-grid, .profile-grid { grid-template-columns: 1fr; }
+  .details-grid, .dash-grid, .pref-grid, .profile-grid, .staff-res-grid { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, 1fr); }
   .filter-bar { grid-template-columns: 1fr 1fr; }
   .filter-q { grid-column: 1 / -1; }

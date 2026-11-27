@@ -59,13 +59,15 @@
         <div><dt>Pickup</dt><dd>{{ pickup|pretty_date }}</dd></div>
         <div><dt>Return</dt><dd>{{ ret|pretty_date }}</dd></div>
         <div class="divider"><dt>Duration</dt><dd>{{ days }} day{{ 's' if days != 1 }}</dd></div>
-        <div><dt><strong>Est. Total</strong></dt><dd><strong>${{ v.price_per_day * days }}</strong></dd></div>
+        {% if drivers %}<div id="chauffeur-line" hidden><dt>Chauffeur</dt><dd id="chauffeur-cost"></dd></div>{% endif %}
+        <div><dt><strong>Est. Total</strong></dt><dd><strong id="est-total" data-car="{{ v.price_per_day * days }}">${{ v.price_per_day * days }}</strong></dd></div>
       </dl>
         {% if available %}
         <form method="post" action="{{ url_for('reserve', vehicle_id=v.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="pickup" value="{{ pickup.isoformat() }}">
           <input type="hidden" name="return" value="{{ ret.isoformat() }}">
+          {% if drivers %}{% include "_chauffeur_days.html" %}{% endif %}
           <button class="btn btn-primary btn-block" id="reserve-btn">Reserve This Vehicle</button>
           <p class="muted small" id="dates-changed" hidden>You changed the dates. Click “Check availability” before reserving.</p>
         </form>
@@ -82,6 +84,21 @@
   </aside>
 </div>
 <script>
+  // UI-08: add the chauffeur days to the estimated total as they're ticked.
+  (function () {
+    var total = document.getElementById('est-total'), line = document.getElementById('chauffeur-line');
+    var boxes = document.querySelectorAll('input[name="driver_day"]');
+    if (!total || !line) return;
+    function update() {
+      var n = document.querySelectorAll('input[name="driver_day"]:checked').length;
+      var extra = n * {{ CHAUFFEUR_RATE }};
+      line.hidden = n === 0;
+      document.getElementById('chauffeur-cost').textContent = n + ' day' + (n === 1 ? '' : 's') + ' · $' + extra;
+      total.textContent = '$' + (Number(total.dataset.car) + extra);
+    }
+    boxes.forEach(function (b) { b.addEventListener('change', update); });
+    update();
+  })();
   // Don't let the customer reserve dates they haven't checked yet.
   document.querySelectorAll('#date-form input').forEach(function (input) {
     input.addEventListener('input', function () {

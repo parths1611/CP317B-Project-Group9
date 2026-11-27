@@ -6,7 +6,15 @@ Stories built so far:
   UI-02   View Car Details
   UI-03   Reserve a Car (with availability check, FR-10)
   UI-04   View Rental History (Sprint 2)
+  UI-05   Manage Reservations: view and cancel (Sprint 2)
+  UI-06   Modify Reservation: change dates (Sprint 3)
+  UI-07   Profile & Account (Sprint 3)
   REP-01  Daily Rental Report (staff dashboard)
+  REP-02  Vehicle Utilization Report (Sprint 2)
+  REP-03  Customer Preference Report (Sprint 3)
+  VEH-01  Manage Vehicles (Sprint 2)
+  RES-01  Staff Reservation Management (Sprint 3)
+  UI-08   Chauffeur Service (Sprint 3)
 
 Run:  python app.py   then open http://127.0.0.1:5000
 """
@@ -105,7 +113,8 @@ def register_routes(app):
         if "csrf_token" not in session:
             session["csrf_token"] = secrets.token_hex(16)
         return {"csrf_token": session["csrf_token"], "today": date.today(),
-                "TYPES": store.TYPES, "CATEGORIES": store.CATEGORIES}
+                "TYPES": store.TYPES, "CATEGORIES": store.CATEGORIES,
+                "CHAUFFEUR_RATE": store.CHAUFFEUR_RATE, "CHAUFFEUR_DRIVERS": store.CHAUFFEUR_DRIVERS}
 
     @app.template_filter("pretty_date")
     def pretty_date(value):
@@ -120,6 +129,8 @@ def register_routes(app):
     @app.template_filter("res_id")
     def res_id(value):
         return f"R-{value}"
+
+    app.add_template_filter(store.short_day, "short_day")  # "Tue Dec 1" (UI-08)
 
     # ------------------------------------------------------------------ auth
     @app.route("/")
@@ -230,10 +241,11 @@ def register_routes(app):
         days = (ret - pickup).days if not error else 0
         available = (not error) and store.is_vehicle_available(
             db, vehicle_id, pickup.isoformat(), ret.isoformat())
+        drivers = store.driver_options(db, pickup.isoformat(), ret.isoformat()) if available else []
         return render_template(
             "details.html", v=v, pickup=pickup, ret=ret, days=days,
             pickup_raw=pickup_raw, return_raw=return_raw,
-            date_error=error, available=available,
+            date_error=error, available=available, drivers=drivers,
             back=url_for("home", **{k: request.args[k] for k in ("pickup", "return")
                                      if k in request.args}))
 
@@ -249,10 +261,14 @@ def register_routes(app):
             return redirect(details)
         try:
             rid = store.create_reservation(
-                store.get_db(), g.user["id"], vehicle_id, pickup.isoformat(), ret.isoformat())
+                store.get_db(), g.user["id"], vehicle_id, pickup.isoformat(), ret.isoformat(),
+                driver_days=request.form.getlist("driver_day"))
         except store.VehicleUnavailable:
             flash("Sorry, this vehicle was just booked for those dates. "
                   "Please choose different dates or another vehicle.", "error")
+            return redirect(details)
+        except store.DriverUnavailable as e:
+            flash(str(e), "error")
             return redirect(details)
         return redirect(url_for("confirmation", reservation_id=rid))
 
@@ -310,16 +326,43 @@ def register_routes(app):
             pickup, ret, error = validate_dates(pickup_raw, return_raw)
             if not error:
                 try:
-                    total = store.change_reservation_dates(
+                    total, dropped = store.change_reservation_dates(
                         db, reservation_id, g.user["id"], pickup.isoformat(), ret.isoformat())
                     flash(f"Reservation R-{reservation_id} has been changed. "
                           f"New total: ${total} (was ${r['total_price']}).", "success")
+                    if dropped:
+                        flash("Your chauffeur on " + ", ".join(store.short_day(d) for d in dropped)
+                              + " was removed because it's outside your new dates.", "warning")
                     return redirect(url_for("confirmation", reservation_id=reservation_id))
                 except store.CannotChange as e:
                     error = str(e)
         return render_template("change.html", r=r, pickup=pickup_raw, ret=return_raw,
                                error=error), 400 if error else 200
   
+    # ------------------------------------------ UI-08 chauffeur service (customer)
+    @app.route("/reservations/<int:reservation_id>/chauffeur", methods=["GET", "POST"])
+    @login_required("customer")
+    def chauffeur(reservation_id):
+        db = store.get_db()
+        r = store.get_reservation(db, reservation_id, g.user["id"])
+        if r is None:
+            abort(404)
+        if not r["can_change"]:
+            flash("A chauffeur can only be added or removed up to 24 hours before pickup.", "error")
+            return redirect(url_for("confirmation", reservation_id=reservation_id))
+        chosen, error = r["driver_days"], None
+        if request.method == "POST":
+            chosen = request.form.getlist("driver_day")
+            try:
+                old, new = store.set_chauffeur_days(db, reservation_id, g.user["id"], chosen)
+                flash(f"Chauffeur updated for R-{reservation_id}. New total: ${new} (was ${old}).", "success")
+                return redirect(url_for("confirmation", reservation_id=reservation_id))
+            except store.CannotChange as e:
+                error = str(e)
+        drivers = store.driver_options(db, r["pickup_date"], r["return_date"],
+                                       ignore_id=reservation_id, chosen=chosen)
+        return render_template("chauffeur.html", r=r, drivers=drivers, error=error), 400 if error else 200
+
     # ----------------------------------------- UI-04 rental history (customer)
     HISTORY_PER_PAGE = 10
 
@@ -382,21 +425,82 @@ def register_routes(app):
         return render_template("dashboard.html", day=day, rows=rows, stats=stats, recent=recent,
                                prev_day=day - timedelta(days=1), next_day=day + timedelta(days=1))
 
-    # --------------------------------------------- later sprints (placeholders)
-    PLANNED = {
-        "staff-reservations": ("Reservations", "Monitor Reservations", "Sprint 2", "staff"),
-    }
+    # ------------------------------------- RES-01 manage reservations (staff)
+    STAFF_RES_PER_PAGE = 20
 
-    @app.route("/planned/<page>")
-    def planned(page):
-        if page not in PLANNED:
+    @app.route("/staff/reservations")
+    @login_required("staff")
+    def staff_reservations():
+        q = (request.args.get("q") or "").strip()
+        status = request.args.get("status")
+        if status not in store.STAFF_RES_STATUSES:
+            status = ""
+        rows, counts = store.staff_reservations(store.get_db(), date.today().isoformat(), q, status)
+        pages = max(1, math.ceil(len(rows) / STAFF_RES_PER_PAGE))
+        page = min(max(request.args.get("page", 1, type=int), 1), pages)
+        start = (page - 1) * STAFF_RES_PER_PAGE
+        return render_template(
+            "staff_reservations.html", rows=rows[start:start + STAFF_RES_PER_PAGE], matched=len(rows),
+            counts=counts, q=q, status=status, page=page, pages=pages, STATUSES=store.STAFF_RES_STATUSES)
+
+    @app.route("/staff/reservations/<int:reservation_id>")
+    @login_required("staff")
+    def staff_reservation(reservation_id):
+        db = store.get_db()
+        r = store.staff_get_reservation(db, reservation_id, date.today().isoformat())
+        if r is None:
             abort(404)
-        title, story, sprint, role = PLANNED[page]
-        if g.user is None:
-            return redirect(url_for("login"))
-        if g.user["role"] != role:
-            abort(403)
-        return render_template("planned.html", title=title, story=story, sprint=sprint, page=page)
+        locked = store.staff_fix_block_reason(r)
+        drivers = [] if locked else store.driver_options(
+            db, r["pickup_date"], r["return_date"], ignore_id=reservation_id, chosen=r["driver_days"])
+        return render_template("staff_reservation.html", r=r, locked=locked, drivers=drivers,
+                               options=[] if locked else store.swap_options(db, r))
+
+    def fix_booking(reservation_id, action):
+        """Run one staff correction, flash the outcome, and go back to the booking."""
+        try:
+            flash(action(store.get_db(), reservation_id, date.today().isoformat()), "success")
+        except store.CannotChange as e:
+            flash(str(e), "error")
+        return redirect(url_for("staff_reservation", reservation_id=reservation_id))
+
+    @app.route("/staff/reservations/<int:reservation_id>/dates", methods=["POST"])
+    @login_required("staff")
+    def staff_change_dates(reservation_id):
+        pickup, ret = parse_date(request.form.get("pickup")), parse_date(request.form.get("return"))
+
+        def change(db, rid, today):
+            if not pickup or not ret:
+                raise store.CannotChange("Please choose a pickup and return date.")
+            old, new, dropped = store.staff_change_dates(db, rid, pickup.isoformat(), ret.isoformat(), today)
+            note = (" Chauffeur removed for " + ", ".join(store.short_day(d) for d in dropped) + "."
+                    if dropped else "")
+            return f"R-{rid} dates changed. New total: ${new} (was ${old}).{note}"
+        return fix_booking(reservation_id, change)
+
+    @app.route("/staff/reservations/<int:reservation_id>/vehicle", methods=["POST"])
+    @login_required("staff")
+    def staff_swap_vehicle(reservation_id):
+        def swap(db, rid, today):
+            name = store.staff_swap_vehicle(db, rid, request.form.get("vehicle_id", ""), today)
+            return f"R-{rid} moved to the {name}. The customer keeps the price they booked at."
+        return fix_booking(reservation_id, swap)
+
+    @app.route("/staff/reservations/<int:reservation_id>/cancel", methods=["POST"])
+    @login_required("staff")
+    def staff_cancel(reservation_id):
+        def cancel(db, rid, today):
+            store.staff_cancel(db, rid, today)
+            return f"R-{rid} has been cancelled and the car is free again for those dates."
+        return fix_booking(reservation_id, cancel)
+
+    @app.route("/staff/reservations/<int:reservation_id>/chauffeur", methods=["POST"])
+    @login_required("staff")
+    def staff_chauffeur(reservation_id):
+        def set_days(db, rid, today):
+            old, new = store.staff_set_chauffeur_days(db, rid, request.form.getlist("driver_day"), today)
+            return f"R-{rid} chauffeur days updated. New total: ${new} (was ${old})."
+        return fix_booking(reservation_id, set_days)
 
 
 
@@ -537,4 +641,4 @@ def register_routes(app):
         return render_template("error.html", code=400, message=e.description), 400
     
 if __name__ == "__main__":
-  create_app().run(debug=True)
+    create_app().run(debug=True)

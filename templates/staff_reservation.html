@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}{{ r.id|res_id }} · CRS Staff Portal{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('staff_reservations') }}">‹ Back to reservations</a>
+
+<div class="row-between page-head">
+  <h1 class="h1">Reservation {{ r.id|res_id }}</h1>
+  <span class="badge {{ 'badge-dark' if r.rental_status in ('Upcoming', 'Active') else 'badge-grey' if r.rental_status == 'Cancelled' else 'badge-outline' }}">{{ r.rental_status }}</span>
+</div>
+
+{% if not locked and r.vehicle_status == 'Maintenance' %}
+  <p class="alert alert-warning" role="status"><strong>Note:</strong> the {{ r.vehicle }} is in maintenance. Move this booking to another car below, or set the car back to Available on the Vehicles page.</p>
+{% endif %}
+
+<div class="staff-res-grid">
+  <section class="card pad" aria-labelledby="booking-title">
+    <h2 class="section-label" id="booking-title">Booking</h2>
+    <dl class="summary">
+      <div><dt>Customer</dt><dd>{{ r.customer }}</dd></div>
+      <div><dt>Email</dt><dd><a href="mailto:{{ r.email }}">{{ r.email }}</a></dd></div>
+      <div><dt>Vehicle</dt><dd>{{ r.vehicle }} <span class="muted small">({{ r.vehicle_id }} · {{ r.type }} · {{ r.category }})</span></dd></div>
+      <div><dt>Pickup</dt><dd>{{ r.pickup_date|pretty_date }}</dd></div>
+      <div><dt>Return</dt><dd>{{ r.return_date|pretty_date }}</dd></div>
+      <div><dt>Duration</dt><dd>{{ r.days }} day{{ 's' if r.days != 1 }} × ${{ r.daily_rate }}</dd></div>
+      <div><dt>Chauffeur</dt><dd>{% if r.driver_days %}{{ r.driver_days|length }} day{{ 's' if r.driver_days|length != 1 }} × ${{ CHAUFFEUR_RATE }}<br><span class="muted small">{{ r.driver_days|map('short_day')|join(', ') }}</span>{% else %}None{% endif %}</dd></div>
+      <div class="divider"><dt><strong>Total</strong></dt><dd><strong>{% if r.rental_status == 'Cancelled' %}<span aria-label="No charge">—</span>{% else %}${{ r.total_price }}{% endif %}</strong></dd></div>
+      <div><dt>Booked</dt><dd>{{ r.booked_at }}</dd></div>
+      {% if r.km_driven is not none %}<div><dt>Km driven</dt><dd>{{ "{:,}".format(r.km_driven) }}</dd></div>{% endif %}
+    </dl>
+    <p class="small"><a href="{{ url_for('dashboard', date=r.pickup_date) }}">Open the daily report for the pickup day ›</a></p>
+  </section>
+
+  <div class="staff-actions">
+  {% if locked %}
+    <section class="card pad">
+      <h2 class="section-label">Corrections</h2>
+      <p class="muted">{{ locked }} It can't be changed.</p>
+    </section>
+  {% else %}
+    <section class="card pad" aria-labelledby="dates-title">
+      <h2 class="section-label" id="dates-title">Change dates</h2>
+      <form method="post" action="{{ url_for('staff_change_dates', reservation_id=r.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="change-dates">
+          <div>
+            <label for="s-pickup">Pickup</label>
+            {% if r.rental_status == 'Active' %}
+              <input type="hidden" name="pickup" value="{{ r.pickup_date }}">
+              <input id="s-pickup" type="date" value="{{ r.pickup_date }}" disabled aria-describedby="pickup-locked">
+            {% else %}
+              <input id="s-pickup" type="date" name="pickup" value="{{ r.pickup_date }}" min="{{ today.isoformat() }}" required>
+            {% endif %}
+          </div>
+          <div>
+            <label for="s-return">Return</label>
+            <input id="s-return" type="date" name="return" value="{{ r.return_date }}" min="{{ today.isoformat() }}" required>
+          </div>
+        </div>
+        <p class="small muted" id="pickup-locked">
+          {% if r.rental_status == 'Active' %}The car has been collected, so only the return date can change (early return or extension).{% else %}No 24-hour limit for staff.{% endif %}
+          The total is recalculated at ${{ r.daily_rate }}/day.
+        </p>
+        <button class="btn btn-primary btn-sm">Save dates</button>
+      </form>
+    </section>
+
+    <section class="card pad" aria-labelledby="chauffeur-title">
+      <h2 class="section-label" id="chauffeur-title">Chauffeur days</h2>
+      <form method="post" action="{{ url_for('staff_chauffeur', reservation_id=r.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% for d in drivers if d.day < today.isoformat() %}{% if loop.first %}<p class="small muted">Days that have passed can't be changed.</p>{% endif %}{% endfor %}
+        {% set drivers = drivers|rejectattr('day', 'lt', today.isoformat())|list %}
+        {% if drivers %}
+          {% include "_chauffeur_days.html" %}
+          <button class="btn btn-outline btn-sm">Save chauffeur days</button>
+        {% else %}
+          <p class="muted small">No days left to change.</p>
+        {% endif %}
+      </form>
+    </section>
+
+    <section class="card pad" aria-labelledby="swap-title">
+      <h2 class="section-label" id="swap-title">Move to another car</h2>
+      {% if options %}
+      <form method="post" action="{{ url_for('staff_swap_vehicle', reservation_id=r.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="vehicle_id">Cars free for these dates</label>
+        <select id="vehicle_id" name="vehicle_id" required>
+          {% for v in options %}<option value="{{ v.id }}">{{ v.name }} · {{ v.type }} · {{ v.category }} · ${{ v.price_per_day }}/day</option>{% endfor %}
+        </select>
+        <p class="small muted">Same dates. The customer keeps the ${{ r.total_price }} total they booked at.</p>
+        <button class="btn btn-outline btn-sm">Move booking</button>
+      </form>
+      {% else %}
+        <p class="muted small">No other cars are free for these dates.</p>
+      {% endif %}
+    </section>
+
+    {% if r.rental_status == 'Upcoming' %}
+    <section class="card pad" aria-labelledby="cancel-title">
+      <h2 class="section-label" id="cancel-title">Cancel booking</h2>
+      <form method="post" action="{{ url_for('staff_cancel', reservation_id=r.id) }}"
+            onsubmit='return confirm({{ ("Cancel " ~ r.id|res_id ~ " for " ~ r.customer ~ "? This can\u2019t be undone.")|tojson }});'>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <p class="small muted">For errors such as a duplicate booking. Staff can cancel at any time before pickup; the car becomes free for those dates.</p>
+        <button class="btn btn-danger btn-sm">Cancel {{ r.id|res_id }}</button>
+      </form>
+    </section>
+    {% endif %}
+  {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -904,6 +904,9 @@ def test_old_database_gets_new_columns(tmp_path):
         v = db.execute("SELECT * FROM vehicles WHERE id = 'V001'").fetchone()
         assert v["last_service_km"] == 28000  # treated as just serviced
         assert "km_driven" in [c[1] for c in db.execute("PRAGMA table_info(reservations)")]
+        # UI-08: chauffeur cost column and table are added too.
+        assert "chauffeur_total" in [c[1] for c in db.execute("PRAGMA table_info(reservations)")]
+        assert store.drivers_booked(db, D(1)) == 0
 
 
 # ----------------------------------------------------------------- REP-03 customer preferences
@@ -988,6 +991,7 @@ def test_preferences_csv_export(client):
 
 def test_preferences_with_no_bookings(client, app):
     with app.app_context():
+        store.get_db().execute("DELETE FROM chauffeur_days")
         store.get_db().execute("DELETE FROM reservations")
         store.get_db().commit()
     staff_login(client)
@@ -1183,6 +1187,350 @@ def test_next_vehicle_id(app):
         assert store.next_vehicle_id(store.get_db()) == "V011"
 
 
+# ----------------------------------------------------------------- RES-01 staff reservations
+def staff_post(client, rid, action, **data):
+    return client.post(f"/staff/reservations/{rid}/{action}", data=dict(data, csrf_token=csrf(client)),
+                       follow_redirects=True)
+
+
+def test_staff_reservations_require_staff(client, app):
+    rid = jane_crv(app)
+    assert client.get("/staff/reservations").status_code == 302
+    login(client)  # customer
+    assert client.get("/staff/reservations").status_code == 403
+    assert client.get(f"/staff/reservations/{rid}").status_code == 403
+    for action in ("dates", "vehicle", "cancel"):
+        assert client.post(f"/staff/reservations/{rid}/{action}",
+                           data={"csrf_token": csrf(client)}).status_code == 403
+
+
+def test_staff_reservations_lists_every_booking(client, app):
+    staff_login(client)
+    html = client.get("/staff/reservations").get_data(as_text=True)
+    with app.app_context():
+        total = store.get_db().execute("SELECT COUNT(*) FROM reservations").fetchone()[0]
+        rows, counts = store.staff_reservations(store.get_db(), D(0))
+    assert len(rows) == total == sum(counts.values()) and f"{total} reservations" in html
+    assert counts["Cancelled"] == 1 and counts["Upcoming"] == 2
+    assert [r["pickup_date"] for r in rows] == sorted((r["pickup_date"] for r in rows), reverse=True)
+    for name in ("Jane Doe", "Michael Brown", "Sara Lee", "Chris Park"):
+        assert name in html
+    assert 'aria-current="page" class="active">Reservations' in html
+    assert "/planned/" not in html
+
+
+@pytest.mark.parametrize("q,expect", [
+    ("sara", {"Sara Lee"}),
+    ("chris@example.com", {"Chris Park"}),
+    ("F-150", {"Michael Brown", "Sara Lee"}),
+    ("V003", {"Sara Lee", "Chris Park"}),
+])
+def test_staff_reservations_search(app, q, expect):
+    with app.app_context():
+        rows, _ = store.staff_reservations(store.get_db(), D(0), q)
+    assert rows and {r["customer"] for r in rows} == expect
+
+
+def test_staff_reservations_search_by_number_and_status(client, app):
+    rid = jane_crv(app)
+    staff_login(client)
+    for q in (f"R-{rid}", f"r{rid}", str(rid)):
+        with app.app_context():
+            rows, _ = store.staff_reservations(store.get_db(), D(0), q)
+        assert [r["id"] for r in rows] == [rid]
+    html = client.get("/staff/reservations?status=Cancelled").get_data(as_text=True)
+    assert "Hyundai Elantra" in html and "1 reservation" in html and "Honda CR-V" not in html
+    html = client.get("/staff/reservations?q=nobody-here").get_data(as_text=True)
+    assert "No reservations match" in html
+
+
+def test_staff_reservation_page(client, app):
+    rid = jane_crv(app)
+    staff_login(client)
+    html = client.get(f"/staff/reservations/{rid}").get_data(as_text=True)
+    assert f"Reservation R-{rid}" in html and "customer@example.com" in html and "4 days × $65" in html
+    assert "Change dates" in html and "Move to another car" in html and f"Cancel R-{rid}" in html
+    assert client.get("/staff/reservations/999999").status_code == 404
+    # The dashboard links straight to bookings.
+    assert f"/staff/reservations/{rid}" in client.get("/staff/dashboard").get_data(as_text=True)
+
+
+def test_staff_change_dates_without_24_hour_rule(client, app):
+    camry = res_id_for(app, 1, "V001", D(0))  # picks up today: the customer can't change it any more
+    staff_login(client)
+    html = staff_post(client, camry, "dates", pickup=D(0), **{"return": D(5)}).get_data(as_text=True)
+    assert "dates changed. New total: $225 (was $135)" in html  # extended 3 -> 5 days at $45
+    assert booking(app, camry)["return_date"] == D(5)
+
+
+def test_staff_change_dates_on_active_rental(client, app):
+    saras = res_id_for(app, 3, "V002", D(-2))  # out now, back D(1)
+    staff_login(client)
+    html = staff_post(client, saras, "dates", pickup=D(-2), **{"return": D(0)}).get_data(as_text=True)
+    assert "New total: $130 (was $195)" in html  # early return
+    html = staff_post(client, saras, "dates", pickup=D(-1), **{"return": D(3)}).get_data(as_text=True)
+    assert "only the return date can change" in html
+    html = staff_post(client, saras, "dates", pickup=D(-2), **{"return": D(-1)}).get_data(as_text=True)
+    assert "can&#39;t be before today" in html
+    assert booking(app, saras)["return_date"] == D(0)
+
+
+@pytest.mark.parametrize("pickup,ret,message", [
+    (D(5), D(9), "already has"),
+    (D(-3), D(2), "Pickup date can&#39;t be in the past."),
+    (D(9), D(7), "Return date must be after the pickup date."),
+    (D(5), D(70), "at most 60 days"),
+    (D(0), D(4), "already booked for some of those days"),  # Sara has the CR-V until D(1)
+    ("", D(4), "Please choose a pickup and return date."),
+])
+def test_staff_change_dates_validation(client, app, pickup, ret, message):
+    rid = jane_crv(app)
+    staff_login(client)
+    html = staff_post(client, rid, "dates", pickup=pickup, **{"return": ret}).get_data(as_text=True)
+    assert message in html
+    assert (booking(app, rid)["pickup_date"], booking(app, rid)["total_price"]) == (D(5), 260)
+
+
+def test_staff_move_booking_to_another_car(client, app):
+    rid = jane_crv(app)
+    staff_login(client)
+    set_status(client, "V002", "Maintenance")
+    html = client.get(f"/staff/reservations/{rid}").get_data(as_text=True)
+    assert "is in maintenance" in html and '<option value="V009">' in html
+    assert '<option value="V002">' not in html  # not its own car
+    html = staff_post(client, rid, "vehicle", vehicle_id="V009").get_data(as_text=True)
+    assert "moved to the Mazda3 Sport" in html
+    b = booking(app, rid)
+    assert (b["vehicle_id"], b["total_price"]) == ("V009", 260)  # customer keeps the price
+    login(client)  # the customer sees the new car
+    assert "Mazda3 Sport" in client.get(f"/reservations/{rid}").get_data(as_text=True)
+
+
+@pytest.mark.parametrize("vid,message", [
+    ("V002", "already on that car"),
+    ("V999", "Choose a car"),
+    ("V006", "isn&#39;t free for those dates"),   # in maintenance
+    ("V005", "isn&#39;t free for those dates"),   # Sara has the RAV4 D(2)-D(5)
+])
+def test_staff_move_booking_validation(client, app, vid, message):
+    rid = jane_crv(app)
+    with app.app_context():  # make the RAV4 clash with the CR-V booking
+        store.get_db().execute("UPDATE reservations SET return_date = ? WHERE user_id = 3 AND vehicle_id = 'V005'",
+                               (D(6),))
+        store.get_db().commit()
+    staff_login(client)
+    assert message in staff_post(client, rid, "vehicle", vehicle_id=vid).get_data(as_text=True)
+    assert booking(app, rid)["vehicle_id"] == "V002"
+
+
+def test_staff_cancel(client, app):
+    rid, saras = jane_crv(app), res_id_for(app, 3, "V002", D(-2))
+    staff_login(client)
+    html = staff_post(client, rid, "cancel").get_data(as_text=True)
+    assert "has been cancelled" in html and res_status(app, rid) == "Cancelled"
+    with app.app_context():
+        assert store.is_vehicle_available(store.get_db(), "V002", D(5), D(9))
+    assert "It can't be changed" in client.get(f"/staff/reservations/{rid}").get_data(as_text=True)
+    assert "This booking is cancelled." in staff_post(client, rid, "cancel").get_data(as_text=True)
+    # An active rental can't be cancelled; staff change its return date instead.
+    assert "Change the return date instead" in staff_post(client, saras, "cancel").get_data(as_text=True)
+    assert res_status(app, saras) == "Confirmed"
+
+
+def test_staff_cannot_change_completed_bookings(client, app):
+    done = res_id_for(app, 1, "V004", D(-40))
+    staff_login(client)
+    html = client.get(f"/staff/reservations/{done}").get_data(as_text=True)
+    assert "already completed" in html and "Save dates" not in html
+    assert "already completed" in staff_post(client, done, "dates", pickup=D(5), **{"return": D(7)}).get_data(as_text=True)
+    assert "already completed" in staff_post(client, done, "vehicle", vehicle_id="V009").get_data(as_text=True)
+
+
+def test_staff_corrections_need_csrf(client, app):
+    rid = jane_crv(app)
+    staff_login(client)
+    assert client.post(f"/staff/reservations/{rid}/cancel").status_code == 400
+    assert res_status(app, rid) == "Confirmed"
+
+
+# ----------------------------------------------------------------- UI-08 chauffeur service
+def reserve_with_driver(client, vid, p, r, *days):
+    return client.post(f"/vehicles/{vid}/reserve", data={
+        "pickup": p, "return": r, "driver_day": list(days), "csrf_token": csrf(client)})
+
+
+def new_rid(response):
+    return int(response.headers["Location"].rsplit("/", 1)[-1])
+
+
+def driver_days(app, rid):
+    with app.app_context():
+        return store.chauffeur_days_for(store.get_db(), rid)
+
+
+def set_drivers(client, rid, *days):
+    return client.post(f"/reservations/{rid}/chauffeur",
+                       data={"driver_day": list(days), "csrf_token": csrf(client)})
+
+
+def test_details_page_offers_chauffeur_days(client):
+    login(client)
+    html = client.get(f"/vehicles/V007?pickup={D(20)}&return={D(23)}").get_data(as_text=True)
+    assert "Chauffeur" in html and "$150/day" in html
+    for n in (20, 21, 22):  # one checkbox per day they have the car; not the return day
+        assert f'value="{D(n)}"' in html
+    assert f'name="driver_day" value="{D(23)}"' not in html
+    assert "3 of 3 free" in html
+
+
+def test_reserve_with_chauffeur(client, app):
+    login(client)
+    r = reserve_with_driver(client, "V007", D(20), D(23), D(20), D(22))
+    rid = new_rid(r)
+    b = booking(app, rid)
+    assert (b["total_price"], b["chauffeur_total"]) == (42 * 3 + 300, 300)
+    assert driver_days(app, rid) == [D(20), D(22)]
+    html = client.get(f"/reservations/{rid}").get_data(as_text=True)
+    assert "2 days × $150" in html and "3 days × $42" in html and f"${42 * 3 + 300}" in html
+    assert "With chauffeur" in client.get("/reservations").get_data(as_text=True)
+
+
+def test_reserve_without_chauffeur_unchanged(client, app):
+    login(client)
+    rid = new_rid(reserve(client, "V007", D(20), D(23)))
+    assert (booking(app, rid)["total_price"], driver_days(app, rid)) == (126, [])
+
+
+def test_drivers_are_limited_per_day(client, app):
+    login(client)
+    for vid in ("V001", "V003", "V007"):  # three chauffeur bookings on the same day...
+        assert reserve_with_driver(client, vid, D(20), D(22), D(20)).status_code == 302
+    with app.app_context():
+        assert store.drivers_booked(store.get_db(), D(20)) == 3
+        before = store.get_db().execute("SELECT COUNT(*) FROM reservations").fetchone()[0]
+    html = client.get(f"/vehicles/V009?pickup={D(20)}&return={D(22)}").get_data(as_text=True)
+    assert "no drivers left" in html and "disabled" in html
+    # ...so a fourth is refused, and the car isn't booked either.
+    r = reserve_with_driver(client, "V009", D(20), D(22), D(20))
+    assert r.status_code == 302
+    assert "No chauffeurs are free on" in client.get(r.headers["Location"]).get_data(as_text=True)
+    with app.app_context():
+        assert store.get_db().execute("SELECT COUNT(*) FROM reservations").fetchone()[0] == before
+    # The next day still has drivers.
+    assert reserve_with_driver(client, "V009", D(20), D(22), D(21)).status_code == 302
+
+
+def test_cancelling_frees_the_driver(client, app):
+    login(client)
+    rid = new_rid(reserve_with_driver(client, "V007", D(20), D(22), D(20)))
+    cancel(client, rid)
+    with app.app_context():
+        assert store.drivers_booked(store.get_db(), D(20)) == 0
+
+
+def test_chauffeur_day_must_be_a_rental_day(client, app):
+    login(client)
+    r = reserve_with_driver(client, "V007", D(20), D(22), D(25))
+    assert "only be booked on the days you have the car" in client.get(r.headers["Location"]).get_data(as_text=True)
+
+
+def test_add_and_remove_chauffeur_later(client, app):
+    rid = jane_crv(app)  # CR-V D(5)-D(9), $260, no chauffeur
+    login(client)
+    html = client.get(f"/reservations/{rid}").get_data(as_text=True)
+    assert "Add a chauffeur" in html
+    html = client.get(f"/reservations/{rid}/chauffeur").get_data(as_text=True)
+    assert f"Chauffeur for R-{rid}" in html and html.count('name="driver_day" value=') == 4
+    r = set_drivers(client, rid, D(6), D(7))
+    assert r.status_code == 302
+    assert "New total: $560 (was $260)" in client.get(r.headers["Location"]).get_data(as_text=True)
+    assert driver_days(app, rid) == [D(6), D(7)]
+    set_drivers(client, rid)  # untick everything
+    assert (booking(app, rid)["total_price"], driver_days(app, rid)) == (260, [])
+
+
+def test_chauffeur_page_rules(client, app):
+    rid, camry = jane_crv(app), res_id_for(app, 1, "V001", D(0))
+    login(client)
+    r = set_drivers(client, rid)
+    assert r.status_code == 400 and "No changes to save." in r.get_data(as_text=True)
+    r = set_drivers(client, rid, D(30))
+    assert r.status_code == 400 and "only be booked on the days you have the car" in r.get_data(as_text=True)
+    # Within 24 hours of pickup it's locked, like changing dates.
+    r = client.get(f"/reservations/{camry}/chauffeur")
+    assert r.status_code == 302 and "up to 24 hours before pickup" in client.get(r.headers["Location"]).get_data(as_text=True)
+    assert set_drivers(client, camry, D(1)).status_code == 302 and driver_days(app, camry) == []
+    # Only your own bookings; staff use their own page.
+    saras = res_id_for(app, 3, "V005", D(2))
+    assert client.get(f"/reservations/{saras}/chauffeur").status_code == 404
+    staff_login(client)
+    assert client.get(f"/reservations/{rid}/chauffeur").status_code == 403
+
+
+def test_changing_dates_keeps_chauffeur_days_that_still_fit(client, app):
+    saras = res_id_for(app, 3, "V005", D(2))  # RAV4 D(2)-D(5) at $70 with a chauffeur on D(3)
+    assert driver_days(app, saras) == [D(3)] and booking(app, saras)["total_price"] == 70 * 3 + 150
+    login(client, "sara@example.com")
+    assert "3 days × $70" in client.get(f"/reservations/{saras}/change").get_data(as_text=True)
+    change_dates(client, saras, D(3), D(6))  # D(3) still inside
+    assert (driver_days(app, saras), booking(app, saras)["total_price"]) == ([D(3)], 70 * 3 + 150)
+    r = change_dates(client, saras, D(10), D(12))  # D(3) no longer inside
+    html = client.get(r.headers["Location"]).get_data(as_text=True)
+    assert "chauffeur on" in html and "was removed" in html
+    assert (driver_days(app, saras), booking(app, saras)["total_price"]) == ([], 140)
+
+
+def test_staff_set_chauffeur_days(client, app):
+    rid = jane_crv(app)
+    staff_login(client)
+    html = client.get(f"/staff/reservations/{rid}").get_data(as_text=True)
+    assert "Chauffeur days" in html and "Save chauffeur days" in html
+    html = staff_post(client, rid, "chauffeur", driver_day=[D(5), D(8)]).get_data(as_text=True)
+    assert "chauffeur days updated. New total: $560 (was $260)" in html
+    assert driver_days(app, rid) == [D(5), D(8)]
+
+
+def test_staff_chauffeur_keeps_past_days(client, app):
+    michaels = res_id_for(app, 2, "V004", D(-1))  # BMW, out now, chauffeur D(0) and D(1)
+    with app.app_context():  # give it a chauffeur yesterday too
+        store.get_db().execute("INSERT INTO chauffeur_days VALUES (?, ?)", (michaels, D(-1)))
+        store.get_db().commit()
+    staff_login(client)
+    html = staff_post(client, michaels, "chauffeur", driver_day=[D(0)]).get_data(as_text=True)
+    assert "chauffeur days updated" in html
+    assert driver_days(app, michaels) == [D(-1), D(0)]  # yesterday kept, tomorrow removed
+    assert "already passed" in staff_post(client, rid := jane_crv(app), "chauffeur",
+                                          driver_day=[D(-2)]).get_data(as_text=True)
+    assert driver_days(app, rid) == []
+
+
+def test_staff_date_change_drops_chauffeur_days_outside(client, app):
+    saras = res_id_for(app, 3, "V005", D(2))
+    staff_login(client)
+    html = staff_post(client, saras, "dates", pickup=D(4), **{"return": D(6)}).get_data(as_text=True)
+    assert "Chauffeur removed for" in html and driver_days(app, saras) == []
+    assert booking(app, saras)["total_price"] == 140
+
+
+def test_dashboard_shows_chauffeurs(client, app):
+    staff_login(client)
+    html = client.get("/staff/dashboard").get_data(as_text=True)
+    assert "With chauffeur" in daily_report(html) and "1 of 3" in html  # Michael's BMW today
+    html = client.get(f"/staff/dashboard?date={D(-1)}").get_data(as_text=True)
+    assert "With chauffeur" not in daily_report(html)  # his chauffeur starts today
+
+
+def test_preference_report_chauffeur_uptake(client, app):
+    s = preferences(app, 30)["summary"]
+    # In the last 30 days Michael's BMW (2 days) and Chris's CR-V (1 day) had a chauffeur.
+    assert (s["with_driver"], s["driver_days"], s["chauffeur_revenue"]) == (2, 3, 450)
+    staff_login(client)
+    html = client.get("/staff/reports/preferences?days=30").get_data(as_text=True)
+    assert "2 of 9 bookings (22%) added a chauffeur" in html
+    csv_text = client.get("/staff/reports/preferences.csv?days=30").get_data(as_text=True)
+    assert "Chauffeur,Bookings with a chauffeur,,,2,22.2,3,450" in csv_text
+
+
 # ----------------------------------------------------------------- REP-01 daily report
 def test_dashboard_shows_todays_rentals(client):
     login(client, "staff@example.com", "staff123", "staff")
@@ -1198,7 +1546,8 @@ def test_dashboard_counts_are_accurate(app):
         db = store.get_db()
         assert len(store.daily_rentals(db, D(0))) == 3
         s = store.fleet_stats(db, D(0))
-        assert s == {"total": 10, "maintenance": 1, "rented": 3, "available": 6, "pickups": 1}
+        assert s == {"total": 10, "maintenance": 1, "rented": 3, "available": 6, "pickups": 1,
+                     "drivers": 1, "driver_capacity": 3}  # Michael has a chauffeur today (UI-08)
 
 
 def test_new_booking_appears_on_staff_dashboard(app, client):

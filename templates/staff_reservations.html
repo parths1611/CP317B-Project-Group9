@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Reservations · CRS Staff Portal{% endblock %}
+
+{% macro status_badge(s) -%}
+<span class="badge {{ 'badge-dark' if s in ('Upcoming', 'Active') else 'badge-grey' if s == 'Cancelled' else 'badge-outline' }}">{{ s }}</span>
+{%- endmacro %}
+
+{% block content %}
+<h1 class="h1">Reservations</h1>
+
+<section class="card pad">
+  <form method="get" action="{{ url_for('staff_reservations') }}" class="res-search" role="search">
+    {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+    <label for="q" class="sr-only">Search reservations</label>
+    <input id="q" name="q" type="search" value="{{ q }}" placeholder="Search by R-number, customer, email or car…">
+    <button class="btn btn-primary">Search</button>
+    {% if q %}<a class="btn btn-outline" href="{{ url_for('staff_reservations', status=status or None) }}">Clear</a>{% endif %}
+  </form>
+
+  <nav class="chips res-filter" aria-label="Filter by status">
+    <a href="{{ url_for('staff_reservations', q=q or None) }}" class="chip {{ 'on' if not status }}" {% if not status %}aria-current="true"{% endif %}>All · {{ counts.values()|sum }}</a>
+    {% for s in STATUSES %}
+      <a href="{{ url_for('staff_reservations', q=q or None, status=s) }}" class="chip {{ 'on' if s == status }}" {% if s == status %}aria-current="true"{% endif %}>{{ s }} · {{ counts[s] }}</a>
+    {% endfor %}
+  </nav>
+
+  {% if rows %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th scope="col">ID</th><th scope="col">Customer</th><th scope="col">Vehicle</th><th scope="col">Pickup</th>
+      <th scope="col">Return</th><th scope="col" class="num">Total</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td class="mono"><a href="{{ url_for('staff_reservation', reservation_id=r.id) }}">{{ r.id|res_id }}</a></td>
+        <td><strong>{{ r.customer }}</strong><br><span class="muted small">{{ r.email }}</span></td>
+        <td>{{ r.vehicle }}<br><span class="muted small">{{ r.vehicle_id }}{% if r.vehicle_status == 'Maintenance' and r.rental_status in ('Upcoming', 'Active') %} · <span class="text-danger">car in maintenance</span>{% endif %}</span></td>
+        <td class="mono">{{ r.pickup_date }}</td>
+        <td class="mono">{{ r.return_date }}<br><span class="muted small">{{ r.days }} day{{ 's' if r.days != 1 }}</span></td>
+        <td class="num">{% if r.rental_status == 'Cancelled' %}<span aria-label="No charge">—</span>{% else %}${{ r.total_price }}{% endif %}</td>
+        <td>{{ status_badge(r.rental_status) }}</td>
+        <td><a class="btn btn-outline btn-sm" href="{{ url_for('staff_reservation', reservation_id=r.id) }}" aria-label="Manage {{ r.id|res_id }}">Manage</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <div class="row-between table-foot muted small">
+    <span>{{ matched }} reservation{{ 's' if matched != 1 }}{% if q %} matching “{{ q }}”{% endif %}</span>
+    {% if pages > 1 %}
+    <span class="pager">
+      {% if page > 1 %}<a href="{{ url_for('staff_reservations', q=q or None, status=status or None, page=page - 1) }}">‹ Previous</a>{% endif %}
+      Page {{ page }} of {{ pages }}
+      {% if page < pages %}<a href="{{ url_for('staff_reservations', q=q or None, status=status or None, page=page + 1) }}">Next ›</a>{% endif %}
+    </span>
+    {% endif %}
+  </div>
+  {% else %}
+    <p class="muted">No reservations match{% if q %} “{{ q }}”{% endif %}{% if status %} with status {{ status }}{% endif %}.
+      <a href="{{ url_for('staff_reservations') }}">Show all</a></p>
+  {% endif %}
+</section>
+<p class="muted small">Newest pickup first. Open a booking to change its dates, move it to another car, or cancel it.</p>
+{% endblock %}

@@ -23,11 +23,11 @@
     {% if g.user.role == 'staff' %}
       {{ navlink('dashboard', 'Dashboard', ep == 'dashboard') }}
       {{ navlink('manage_vehicles', 'Vehicles', ep in ('manage_vehicles', 'add_vehicle', 'edit_vehicle')) }}
-      {{ navlink('planned', 'Reservations', page == 'staff-reservations', page='staff-reservations') }}
+      {{ navlink('staff_reservations', 'Reservations', ep in ('staff_reservations', 'staff_reservation')) }}
       {{ navlink('reports', 'Reports', ep in ('reports', 'preferences')) }}
     {% else %}
       {{ navlink('home', 'Search Cars', ep in ('home', 'vehicle_details')) }}
-      {{ navlink('my_reservations', 'My Reservations', ep in ('my_reservations', 'cancel_reservation', 'change_reservation', 'confirmation')) }}
+      {{ navlink('my_reservations', 'My Reservations', ep in ('my_reservations', 'cancel_reservation', 'change_reservation', 'chauffeur', 'confirmation')) }}
       {{ navlink('rental_history', 'Rental History', ep == 'rental_history') }}
       {{ navlink('profile', 'Profile', ep in ('profile', 'change_password')) }}
     {% endif %}

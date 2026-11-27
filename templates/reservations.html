@@ -7,6 +7,7 @@
   <div>
     <strong>{{ r.vehicle }}</strong>
     <p class="muted small">{{ r.pickup_date|pretty_date }} → {{ r.return_date|pretty_date }} · {{ r.days }} day{{ 's' if r.days != 1 }}</p>
+    {% if r.driver_days %}<p class="small">With chauffeur: {{ r.driver_days|map('short_day')|join(', ') }}</p>{% endif %}
     {% if not past %}
       <p class="small muted">
         {% if r.can_cancel %}Free cancellation until {{ r.cancel_deadline|pretty_date }}, {{ r.cancel_deadline.strftime('%I:%M %p') }}

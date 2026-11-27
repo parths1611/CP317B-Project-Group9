@@ -15,6 +15,10 @@
     <div><dt>Pickup</dt><dd>{{ r.pickup_date|pretty_date }}</dd></div>
     <div><dt>Return</dt><dd>{{ r.return_date|pretty_date }}</dd></div>
     <div><dt>Duration</dt><dd>{{ r.days }} day{{ 's' if r.days != 1 }} × ${{ r.daily_rate }}</dd></div>
+    {% if r.driver_days %}
+    <div><dt>Chauffeur</dt><dd>{{ r.driver_days|length }} day{{ 's' if r.driver_days|length != 1 }} × ${{ CHAUFFEUR_RATE }}<br>
+      <span class="muted small">{{ r.driver_days|map('short_day')|join(', ') }}</span></dd></div>
+    {% endif %}
     <div class="divider"><dt><strong>Total</strong></dt><dd><strong>{% if r.rental_status == 'Cancelled' %}<span aria-label="No charge">—</span>{% else %}${{ r.total_price }}{% endif %}</strong></dd></div>
     <div><dt>Status</dt><dd><span class="badge {{ 'badge-dark' if r.rental_status in ('Upcoming', 'Active') else 'badge-grey' if r.rental_status == 'Cancelled' else 'badge-outline' }}">{{ r.rental_status }}</span></dd></div>
   </dl>
@@ -30,6 +34,7 @@
     <a class="btn btn-outline" href="{{ url_for('home') }}">Search more cars</a>
     {% if r.can_change %}
       <a class="btn btn-outline" href="{{ url_for('change_reservation', reservation_id=r.id) }}">Change dates</a>
+      <a class="btn btn-outline" href="{{ url_for('chauffeur', reservation_id=r.id) }}">{{ 'Change chauffeur' if r.driver_days else 'Add a chauffeur' }}</a>
     {% endif %}
     {% if r.can_cancel %}
       <a class="btn btn-danger" href="{{ url_for('cancel_reservation', reservation_id=r.id) }}">Cancel reservation</a>

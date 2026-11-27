@@ -14,11 +14,12 @@
 </div>
 <p class="muted small">{{ day|long_date }}{{ ' (today)' if day == today }}</p>
 
-<div class="stats">
+<div class="stats stats-5">
   <div class="card stat"><span class="section-label">Rentals this day</span><strong>{{ rows|length }}</strong><span class="muted small">{{ stats.pickups }} pickup{{ 's' if stats.pickups != 1 }}</span></div>
   <div class="card stat"><span class="section-label">Available vehicles</span><strong>{{ stats.available }}</strong><span class="muted small">Ready for pickup</span></div>
   <div class="card stat"><span class="section-label">On rent</span><strong>{{ stats.rented }}</strong><span class="muted small">Out overnight</span></div>
   <div class="card stat"><span class="section-label">Total fleet</span><strong>{{ stats.total }}</strong><span class="muted small">All vehicles</span></div>
+  <div class="card stat"><span class="section-label">Chauffeurs</span><strong>{{ stats.drivers }} of {{ stats.driver_capacity }}</strong><span class="muted small">{{ 'All booked' if stats.drivers >= stats.driver_capacity else 'booked this day' }}</span></div>
 </div>
 
 <div class="dash-grid">
@@ -32,9 +33,9 @@
       <tbody>
       {% for r in rows %}
         <tr>
-          <td class="mono muted">{{ r.id|res_id }}</td>
+          <td class="mono"><a href="{{ url_for('staff_reservation', reservation_id=r.id) }}">{{ r.id|res_id }}</a></td>
           <td>{{ r.customer }}</td>
-          <td><strong>{{ r.vehicle }}</strong></td>
+          <td><strong>{{ r.vehicle }}</strong>{% if r.with_driver %}<br><span class="badge badge-outline badge-driver">With chauffeur</span>{% endif %}</td>
           <td class="mono">{{ r.pickup_date }}</td>
           <td class="mono">{{ r.return_date }}</td>
           <td><span class="badge {{ 'badge-dark' if r.day_status == 'Pickup' else 'badge-outline' if r.day_status == 'Return' else 'badge-grey' }}">{{ r.day_status }}</span></td>
@@ -70,7 +71,7 @@
     <tbody>
     {% for r in recent %}
       <tr>
-        <td class="mono muted">{{ r.id|res_id }}</td>
+        <td class="mono"><a href="{{ url_for('staff_reservation', reservation_id=r.id) }}">{{ r.id|res_id }}</a></td>
         <td>{{ r.customer }}</td>
         <td><strong>{{ r.vehicle }}</strong></td>
         <td class="mono">

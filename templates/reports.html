@@ -38,7 +38,7 @@
     <tbody>
     {% for r in returns %}
       <tr>
-        <td class="mono muted">{{ r.id|res_id }}</td>
+        <td class="mono"><a href="{{ url_for('staff_reservation', reservation_id=r.id) }}">{{ r.id|res_id }}</a></td>
         <td>{{ r.customer }}</td>
         <td><strong>{{ r.vehicle }}</strong></td>
         <td class="mono">{{ r.return_date }}</td>

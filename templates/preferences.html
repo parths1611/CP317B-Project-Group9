@@ -61,6 +61,10 @@
     <span class="muted small">{{ s.cancelled }} cancelled</span></div>
 </div>
 
+<p class="small chauffeur-uptake"><strong>Chauffeur service:</strong>
+  {% if s.bookings %}{{ s.with_driver }} of {{ s.bookings }} bookings ({{ pct(s.driver_rate) }}) added a chauffeur ·
+  {{ s.driver_days }} driver-day{{ 's' if s.driver_days != 1 }} · ${{ "{:,}".format(s.chauffeur_revenue) }} chauffeur revenue{% else %}no bookings in this period{% endif %}</p>
+
 {% set peak = r.trend|map(attribute='bookings')|max %}
 <section class="card pad" aria-labelledby="trend-title">
   <h2 class="section-label" id="trend-title">Bookings per {{ 'day' if r.trend_step == 1 else 'week' }} · by pickup date</h2>
